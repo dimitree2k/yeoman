@@ -41,8 +41,16 @@ it stays out of everything you write.
    that test plus the test files you changed (`ulimit -Sn 1024; timeout 600 uv run
    python -m pytest -q -p no:cacheprovider <files>`) and `uv run ruff check` on
    changed files. One branch and one PR per incident:
-   branch `log-review/<incident id>`, title in plain words, body with the incident
-   signature, count, cause, fix and test. Open it with `gh pr create --draft`.
+   branch `log-review/<incident id>`, title in plain words. The body starts with
+   these four lines, each in plain words a non-programmer can follow (Dimitry gets
+   them on Telegram when the PR stays a draft), then the incident signature, count
+   and test:
+   `**Problem:**` what went wrong for users or the bot, when and how often.
+   `**Cause:**` why it happened.
+   `**What I tried:**` the fix and how the test shows it works.
+   `**Needs you because:**` why this PR cannot merge on its own (for example it
+   touches a protected area or is larger than 300 lines), or `merge candidate`.
+   Open it with `gh pr create --draft`.
 5. A fix that touches policy, data model or migrations, deletion, privacy,
    concurrency or locking, or `~/.yeoman` runtime files stays a draft PR whatever the
    mode. In `auto-merge` mode, a fix limited to error handling, tool argument
