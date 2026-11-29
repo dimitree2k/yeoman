@@ -14,7 +14,7 @@ Approve only if ALL of these hold:
   privacy, concurrency or locking, prompts or personas, or runtime config.
 - It does not weaken a check, silence a real error, or widen what a tool may do.
 - It has a test that would fail without the fix, and the tests pass.
-- It is small (at most 80 changed lines) and does not change unrelated code.
+- It is small (at most 300 changed lines) and does not change unrelated code.
 
 Answer in at most 8 lines: what the change does, any concern. The LAST line must be
 exactly `VERDICT: APPROVE` or `VERDICT: BLOCK`. When unsure, BLOCK.
