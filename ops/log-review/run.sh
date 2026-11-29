@@ -139,4 +139,43 @@ if [ "$AUTONOMY" = "auto-merge" ] && [ -n "$MERGED" ]; then
 fi
 
 notify "🔎 Log review $TODAY ($AUTONOMY)"$'\n'"$SUMMARY"
+
+# One clear message per PR from this run that is still open (a draft, or a
+# candidate the reviews blocked), so Dimitry knows what needs his decision.
+section() {  # section <heading> <body>: text after **<heading>:** up to the next heading
+  awk -v h="**$1:**" -v t="$1" '
+    !p && index($0, h) == 1 { p = 1; $0 = substr($0, length(h) + 1); sub(/^ +/, "")
+                              if (NF) { print; n++ }; next }
+    !p && /^#+ / { x = $0; sub(/^#+ +/, "", x); sub(/ +$/, "", x)
+                   if (tolower(x) == tolower(t)) { p = 1; next } }
+    p && (/^\*\*[^*]+:\*\*/ || /^#/) { exit }
+    p && !NF && n { exit }
+    p && NF { print; n++ }' <<<"$2" | head -c 700 || true
+}
+first_section() {  # first_section <body> <heading>...: first heading that has text
+  local body="$1" h text; shift
+  for h in "$@"; do text="$(section "$h" "$body")"; [ -n "$text" ] && { printf '%s' "$text"; return; }; done
+  printf 'not described in the PR'
+}
+draft_notice() {  # draft_notice <pr number>
+  local pr="$1" json title url body reason
+  json="$(cd "$REPO" && gh pr view "$pr" --json title,url,body)" || return 0
+  title="$(jq -r .title <<<"$json")"; url="$(jq -r .url <<<"$json")"
+  body="$(jq -r .body <<<"$json")"
+  reason="$(printf '%s\n' "$GATE" | grep -E "^#$pr: " | tail -1 | sed "s/^#$pr: //" || true)"
+  [ -n "$reason" ] || reason="$(section 'Needs you because' "$body")"
+  [ -n "$reason" ] || reason="outside the auto-merge scope"
+  [ "$reason" != "merge candidate" ] || reason="auto-merge is off ($AUTONOMY)"
+  printf '🟡 PR #%s needs your decision\n%s\n\nProblem: %s\n\nCause: %s\n\nWhat was tried: %s\n\nWhy it did not merge: %s\n\n%s' \
+    "$pr" "$title" \
+    "$(first_section "$body" Problem Incident Signature)" \
+    "$(first_section "$body" Cause)" \
+    "$(first_section "$body" 'What I tried' Fix)" \
+    "$reason" "$url"
+}
+OPEN_PRS="$(cd "$REPO" && gh pr list --state open --limit 20 \
+  --search "head:log-review/ created:>=$START_ISO" --json number -q '.[].number' || true)"
+for pr in $OPEN_PRS; do
+  notify "$(draft_notice "$pr")"
+done
 exit "$STATUS"
