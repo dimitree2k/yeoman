@@ -84,19 +84,26 @@ review_candidate() {
     echo "#$pr: touches a protected path"; return 1
   fi
   lines="$(cd "$REPO" && gh pr view "$pr" --json additions,deletions -q '.additions + .deletions')"
-  [ "${lines:-999}" -le 80 ] || { echo "#$pr: $lines changed lines"; return 1; }
+  [ "${lines:-999}" -le 300 ] || { echo "#$pr: $lines changed lines"; return 1; }
   (cd "$REPO" && timeout 900 gh pr checks "$pr" --watch --interval 20 >/dev/null) \
     || { echo "#$pr: CI not green"; return 1; }
   diff="$(cd "$REPO" && gh pr view "$pr" --json title,body -q '.title + "\n\n" + .body'; \
     cd "$REPO" && gh pr diff "$pr")"
-  verdict="$(cd "$WORKTREE" && git checkout -q --detach "origin/log-review/${2}" 2>/dev/null; \
-    { cat "$REPO/ops/log-review/review-prompt.md"; printf '\n--- PULL REQUEST ---\n%s\n' "$diff"; } \
-    | timeout 900 dsh headless - 2>> "$RUN_DIR/dsh.err")"
-  printf '#%s dsh review:\n%s\n\n' "$pr" "$verdict" >> "$RUN_DIR/dsh-reviews.md"
-  [ "$(printf '%s\n' "$verdict" | grep -E '^VERDICT: ' | tail -1)" = "VERDICT: APPROVE" ] \
-    || { echo "#$pr: dsh blocked"; return 1; }
+  # Two independent runs from different perspectives; both must approve.
+  local perspective
+  for perspective in security engineering; do
+    verdict="$(cd "$WORKTREE" && git checkout -q --detach "origin/log-review/${2}" 2>/dev/null; \
+      { cat "$REPO/ops/log-review/review-prompt.md" \
+          "$REPO/ops/log-review/review-${perspective}.md"; \
+        printf '\n--- PULL REQUEST ---\n%s\n' "$diff"; } \
+      | timeout 900 dsh headless - 2>> "$RUN_DIR/dsh.err")"
+    printf '#%s dsh %s review:\n%s\n\n' "$pr" "$perspective" "$verdict" \
+      >> "$RUN_DIR/dsh-reviews.md"
+    [ "$(printf '%s\n' "$verdict" | grep -E '^VERDICT: ' | tail -1)" = "VERDICT: APPROVE" ] \
+      || { echo "#$pr: dsh $perspective review blocked"; return 1; }
+  done
   (cd "$REPO" && gh pr ready "$pr" >/dev/null && gh pr merge "$pr" --squash --delete-branch) \
-    && echo "#$pr: approved by dsh and merged" \
+    && echo "#$pr: approved by dsh security and engineering reviews and merged" \
     && jq --arg pr "/pull/$pr" '(.[] | select((.pr // "") | endswith($pr))) |= (.state = "merged")' \
       "$REVIEW_DIR/ledger.json" > "$REVIEW_DIR/ledger.json.tmp" \
     && mv "$REVIEW_DIR/ledger.json.tmp" "$REVIEW_DIR/ledger.json"

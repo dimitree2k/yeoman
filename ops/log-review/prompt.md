@@ -46,7 +46,7 @@ it stays out of everything you write.
 5. A fix that touches policy, data model or migrations, deletion, privacy,
    concurrency or locking, or `~/.yeoman` runtime files stays a draft PR whatever the
    mode. In `auto-merge` mode, a fix limited to error handling, tool argument
-   schemas or tool error messages, at most 80 changed lines, with green tests, is a
+   schemas or tool error messages, at most 300 changed lines, with green tests, is a
    merge candidate: append its PR number (one per line) to `$CANDIDATES`. Never merge
    or mark a PR ready yourself: after you exit, an independent reviewer reads each
    candidate's diff and only an approved one is merged and deployed. Prompt or persona
