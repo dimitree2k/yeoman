@@ -271,3 +271,79 @@ async def test_process_direct_can_raise_provider_errors_for_cron(tmp_path: Path)
         assert getattr(responder, "_current_trace", None) is None
     finally:
         await responder.aclose()
+
+
+class _ReasoningProvider(_Provider):
+    def __init__(self, responses: list[LLMResponse]) -> None:
+        super().__init__(responses)
+        self.reasoning_seen: list[dict[str, Any] | None] = []
+
+    async def chat(self, messages, tools=None, model=None, max_tokens=4096,
+                   temperature=0.7, reasoning=None) -> LLMResponse:
+        self.reasoning_seen.append(reasoning)
+        return await super().chat(messages, tools, model, max_tokens, temperature, reasoning)
+
+
+def _exhausted() -> LLMResponse:
+    return LLMResponse(
+        content=None,
+        finish_reason="error",
+        usage={"prompt_tokens": 10, "completion_tokens": 4096},
+        diagnostics={"native_finish_reason": "length"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_reasoning_that_uses_up_the_budget_retries_once_with_low_effort(
+    tmp_path: Path,
+) -> None:
+    provider = _ReasoningProvider([_exhausted(), LLMResponse(content="Here you go.")])
+    responder = LLMResponder(bus=MessageBus(), provider=provider, workspace=tmp_path,
+                             max_iterations=2)
+    try:
+        result = await responder._chat_loop(
+            messages=[{"role": "user", "content": "hi"}],
+            allowed_tools=set(),
+            reasoning={"enabled": True, "effort": "high"},
+        )
+        assert result == "Here you go."
+        assert provider.reasoning_seen == [
+            {"enabled": True, "effort": "high"},
+            {"enabled": True, "effort": "low"},
+        ]
+    finally:
+        await responder.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reasoning_retry_happens_only_once(tmp_path: Path) -> None:
+    provider = _ReasoningProvider([_exhausted()])
+    responder = LLMResponder(bus=MessageBus(), provider=provider, workspace=tmp_path,
+                             max_iterations=2)
+    try:
+        with pytest.raises(responder_module.LLMProviderError):
+            await responder._chat_loop(
+                messages=[{"role": "user", "content": "hi"}],
+                allowed_tools=set(),
+                reasoning={"enabled": True, "effort": "high"},
+            )
+        assert provider.calls == 2
+    finally:
+        await responder.aclose()
+
+
+@pytest.mark.asyncio
+async def test_other_provider_errors_are_not_retried(tmp_path: Path) -> None:
+    provider = _ReasoningProvider([LLMResponse(content=None, finish_reason="error")])
+    responder = LLMResponder(bus=MessageBus(), provider=provider, workspace=tmp_path,
+                             max_iterations=2)
+    try:
+        with pytest.raises(responder_module.LLMProviderError):
+            await responder._chat_loop(
+                messages=[{"role": "user", "content": "hi"}],
+                allowed_tools=set(),
+                reasoning={"enabled": True, "effort": "high"},
+            )
+        assert provider.calls == 1
+    finally:
+        await responder.aclose()

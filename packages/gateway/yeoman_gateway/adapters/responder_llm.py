@@ -72,7 +72,12 @@ from yeoman_gateway.processing.tool_context import (
     set_turn_signals,
     tool_in_group_chat,
 )
-from yeoman_gateway.providers.base import LLMProvider, LLMProviderError, ToolCallRequest
+from yeoman_gateway.providers.base import (
+    LLMProvider,
+    LLMProviderError,
+    LLMResponse,
+    ToolCallRequest,
+)
 from yeoman_gateway.reply_budget import (
     RESEARCH_TOOL_NAMES,
     accept_shortened_reply,
@@ -543,6 +548,25 @@ class _TalkativeCooldownState:
 
 #: Returned by the cooldown check when the notice is disabled: the turn stays silent.
 TALKATIVE_SILENT = object()
+
+
+def _reasoning_after_exhausted_budget(
+    response: LLMResponse, reasoning: dict[str, object] | None
+) -> dict[str, object] | None:
+    """Return a lower reasoning config when thinking used up the whole output budget.
+
+    The provider reports such a reply as ``finish_reason="length"`` with no text and no
+    tool calls, which the provider layer marks ``"error"``. Returns ``None`` when the
+    reply failed for another reason or reasoning cannot be lowered further.
+    """
+    if response.finish_reason != "error" or not reasoning:
+        return None
+    diagnostics = getattr(response, "diagnostics", None) or {}
+    if diagnostics.get("native_finish_reason") != "length":
+        return None
+    if reasoning.get("enabled") is False or reasoning.get("effort") == "low":
+        return None
+    return {**reasoning, "effort": "low"}
 
 
 def _usage_count(value: object) -> int:
@@ -2182,6 +2206,7 @@ class LLMResponder(ResponderPort):
         usage = usage if usage is not None else _ReplyUsage()
         chat_provider = provider or self.provider
         deferred_work_repair_attempted = False
+        reasoning_retry_attempted = False
         #: Set once a tool handed work off to run in the background. From that point the
         #: turn owes the chat one acknowledgement, so no further tool call is executed.
         async_handoff: dict[str, object] | None = None
@@ -2219,35 +2244,55 @@ class LLMResponder(ResponderPort):
             try:
                 from yeoman_gateway.history.context import history_effect_metadata
                 history_effect_metadata()
-                response = await chat_provider.chat(
-                    messages=messages,
-                    tools=self._tool_definitions(active_tools),
-                    model=model or self.model,
-                    temperature=temperature if temperature is not None else 0.7,
-                    reasoning=reasoning,
-                    max_tokens=max_tokens,
-                )
-                call_latency_ms = int((time.monotonic() - call_started) * 1000)
-                raw_usage = getattr(response, "usage", None) or {}
-                prompt_tokens = _usage_count(raw_usage.get("prompt_tokens"))
-                completion_tokens = _usage_count(raw_usage.get("completion_tokens"))
-                usage.prompt_tokens_total += prompt_tokens
-                usage.completion_tokens_total += completion_tokens
-                usage.latency_ms_total += call_latency_ms
-                logger.info(
-                    "reply_llm_call chat={} iteration={} model={} prompt_tokens={} "
-                    "cached_tokens={} completion_tokens={} latency_ms={} finish_reason={} "
-                    "tool_calls={}",
-                    current_chat_id or "-",
-                    iteration,
-                    model or self.model,
-                    prompt_tokens,
-                    _usage_count(raw_usage.get("cached_tokens")),
-                    completion_tokens,
-                    call_latency_ms,
-                    str(getattr(response, "finish_reason", "") or ""),
-                    len(getattr(response, "tool_calls", None) or ()),
-                )
+                while True:
+                    response = await chat_provider.chat(
+                        messages=messages,
+                        tools=self._tool_definitions(active_tools),
+                        model=model or self.model,
+                        temperature=temperature if temperature is not None else 0.7,
+                        reasoning=reasoning,
+                        max_tokens=max_tokens,
+                    )
+                    call_latency_ms = int((time.monotonic() - call_started) * 1000)
+                    raw_usage = getattr(response, "usage", None) or {}
+                    prompt_tokens = _usage_count(raw_usage.get("prompt_tokens"))
+                    completion_tokens = _usage_count(raw_usage.get("completion_tokens"))
+                    usage.prompt_tokens_total += prompt_tokens
+                    usage.completion_tokens_total += completion_tokens
+                    usage.latency_ms_total += call_latency_ms
+                    logger.info(
+                        "reply_llm_call chat={} iteration={} model={} prompt_tokens={} "
+                        "cached_tokens={} completion_tokens={} latency_ms={} finish_reason={} "
+                        "tool_calls={}",
+                        current_chat_id or "-",
+                        iteration,
+                        model or self.model,
+                        prompt_tokens,
+                        _usage_count(raw_usage.get("cached_tokens")),
+                        completion_tokens,
+                        call_latency_ms,
+                        str(getattr(response, "finish_reason", "") or ""),
+                        len(getattr(response, "tool_calls", None) or ()),
+                    )
+                    lowered = (
+                        None if reasoning_retry_attempted
+                        else _reasoning_after_exhausted_budget(response, reasoning)
+                    )
+                    if lowered is None:
+                        break
+                    # The model thought until the output limit and wrote nothing. Ask
+                    # once more with less thinking instead of dropping the turn silently.
+                    reasoning_retry_attempted = True
+                    logger.warning(
+                        "reply_reasoning_exhausted chat={} model={} completion_tokens={} "
+                        "retry_reasoning={}",
+                        current_chat_id or "-",
+                        model or self.model,
+                        completion_tokens,
+                        lowered,
+                    )
+                    reasoning = lowered
+                    call_started = time.monotonic()
                 if response.finish_reason == "error":
                     logger.warning(
                         "Dropping provider-error turn before content/tool handling model={}",
