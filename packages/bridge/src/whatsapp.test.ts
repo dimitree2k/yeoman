@@ -1006,19 +1006,33 @@ test('sendText resolves a durable quote after the in-memory quote window', async
   }
 });
 
-test('resolveWhatsAppWebVersion uses fetched latest version', async () => {
-  const version = await resolveWhatsAppWebVersion(async () => ({
-    version: [2, 3000, 1035194821],
-    isLatest: true,
-  }));
+test('resolveWhatsAppWebVersion prefers the first source that answers', async () => {
+  const version = await resolveWhatsAppWebVersion([
+    async () => ({ version: [2, 3000, 1056685290], isLatest: true }),
+    async () => ({ version: [2, 3000, 1056491763], isLatest: true }),
+  ]);
 
-  assert.deepEqual(version, [2, 3000, 1035194821]);
+  assert.deepEqual(version, [2, 3000, 1056685290]);
 });
 
-test('resolveWhatsAppWebVersion falls back when fetch fails', async () => {
-  const version = await resolveWhatsAppWebVersion(async () => {
-    throw new Error('network unavailable');
-  });
+test('resolveWhatsAppWebVersion skips a source that reports an error', async () => {
+  const version = await resolveWhatsAppWebVersion([
+    async () => ({ version: [2, 3000, 1], isLatest: false, error: { message: 'no revision' } }),
+    async () => {
+      throw new Error('network unavailable');
+    },
+    async () => ({ version: [2, 3000, 1056491763], isLatest: true }),
+  ]);
+
+  assert.deepEqual(version, [2, 3000, 1056491763]);
+});
+
+test('resolveWhatsAppWebVersion falls back when every source fails', async () => {
+  const version = await resolveWhatsAppWebVersion([
+    async () => {
+      throw new Error('network unavailable');
+    },
+  ]);
 
   assert.deepEqual(version, FALLBACK_WHATSAPP_WEB_VERSION);
 });

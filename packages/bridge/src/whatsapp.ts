@@ -7,6 +7,7 @@ import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   normalizeMessageContent,
   WAMessageStubType,
@@ -37,7 +38,7 @@ const OUTBOUND_SELF_FILTER_CLEANUP_INTERVAL_MS = 30_000;
 const INBOUND_IMAGE_RETRY_DELAYS_MS = [250, 500, 1000];
 const QUOTED_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 const MENTION_TOKEN_PATTERN = /@([0-9]{5,})/g;
-export const FALLBACK_WHATSAPP_WEB_VERSION: [number, number, number] = [2, 3000, 1033893291];
+export const FALLBACK_WHATSAPP_WEB_VERSION: [number, number, number] = [2, 3000, 1056685290];
 const WHATSAPP_BROWSER: [string, string, string] = ['Yeoman', 'Chrome', '145.0.0'];
 const MEMBERSHIP_CORRELATION_TTL_MS = 30_000;
 const MEMBERSHIP_CORRELATION_MAX = 256;
@@ -117,17 +118,36 @@ export interface SendMediaInput {
   asSticker?: boolean;
 }
 
+type WhatsAppVersionResult = {
+  version: [number, number, number];
+  isLatest?: boolean;
+  error?: unknown;
+};
+
+/**
+ * WhatsApp refuses logins (status 405) from clients that announce a Web version it
+ * has retired. The live service worker is the authority; Baileys' published file can
+ * lag it by days, so it is only the second source, and the constant is the last.
+ */
 export async function resolveWhatsAppWebVersion(
-  fetchVersion: () => Promise<{ version: [number, number, number]; isLatest?: boolean }> =
-    fetchLatestBaileysVersion,
+  sources: Array<() => Promise<WhatsAppVersionResult>> = [
+    fetchLatestWaWebVersion as () => Promise<WhatsAppVersionResult>,
+    fetchLatestBaileysVersion as () => Promise<WhatsAppVersionResult>,
+  ],
 ): Promise<[number, number, number]> {
-  try {
-    const latest = await fetchVersion();
-    return latest.version;
-  } catch (err) {
-    console.warn(`Failed to fetch latest WhatsApp Web version; using fallback: ${safeErrorMessage(err)}`);
-    return FALLBACK_WHATSAPP_WEB_VERSION;
+  for (const fetchVersion of sources) {
+    try {
+      const latest = await fetchVersion();
+      if (latest.error === undefined) {
+        return latest.version;
+      }
+      console.warn(`WhatsApp Web version source failed: ${safeErrorMessage(latest.error)}`);
+    } catch (err) {
+      console.warn(`WhatsApp Web version source failed: ${safeErrorMessage(err)}`);
+    }
   }
+  console.warn('No WhatsApp Web version source answered; using fallback');
+  return FALLBACK_WHATSAPP_WEB_VERSION;
 }
 
 export interface SendPollInput {
