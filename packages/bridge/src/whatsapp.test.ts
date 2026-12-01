@@ -1006,19 +1006,72 @@ test('sendText resolves a durable quote after the in-memory quote window', async
   }
 });
 
-test('resolveWhatsAppWebVersion uses fetched latest version', async () => {
-  const version = await resolveWhatsAppWebVersion(async () => ({
-    version: [2, 3000, 1035194821],
-    isLatest: true,
-  }));
-
-  assert.deepEqual(version, [2, 3000, 1035194821]);
+test('inbound batch is handled per chat in send order, even when a download is slow', async () => {
+  const client = testClient() as any;
+  const log: string[] = [];
+  client.handleInboundMessage = async (msg: any) => {
+    log.push(`start:${msg.key.id}`);
+    if (msg.slow) await new Promise((resolve) => setTimeout(resolve, 50));
+    log.push(`end:${msg.key.id}`);
+  };
+  const runs = client.dispatchInboundBatch([
+    { key: { remoteJid: 'g@g.us', id: 'request' }, messageTimestamp: 300 },
+    { key: { remoteJid: 'g@g.us', id: 'voice-1' }, messageTimestamp: 100, slow: true },
+    { key: { remoteJid: 'g@g.us', id: 'voice-2' }, messageTimestamp: 200, slow: true },
+    { key: { remoteJid: 'other@g.us', id: 'other' }, messageTimestamp: 150 },
+  ]);
+  await Promise.all(runs);
+  const own = log.filter((entry) => !entry.endsWith(':other'));
+  assert.deepEqual(own, [
+    'start:voice-1', 'end:voice-1', 'start:voice-2', 'end:voice-2', 'start:request', 'end:request',
+  ]);
+  // Another chat does not wait for this one.
+  assert.ok(log.indexOf('end:other') < log.indexOf('end:voice-1'));
 });
 
-test('resolveWhatsAppWebVersion falls back when fetch fails', async () => {
-  const version = await resolveWhatsAppWebVersion(async () => {
-    throw new Error('network unavailable');
-  });
+test('a stuck message delays its chat only up to the order wait', async () => {
+  const client = testClient() as any;
+  client.inboundOrderWaitMs = 20;
+  const handled: string[] = [];
+  client.handleInboundMessage = async (msg: any) => {
+    if (msg.key.id === 'stuck') await new Promise(() => {});
+    handled.push(msg.key.id);
+  };
+  const runs = client.dispatchInboundBatch([
+    { key: { remoteJid: 'g@g.us', id: 'stuck' }, messageTimestamp: 1 },
+    { key: { remoteJid: 'g@g.us', id: 'next' }, messageTimestamp: 2 },
+  ]);
+  await runs[1];
+  assert.deepEqual(handled, ['next']);
+});
+
+test('resolveWhatsAppWebVersion prefers the first source that answers', async () => {
+  const version = await resolveWhatsAppWebVersion([
+    async () => ({ version: [2, 3000, 1056685290], isLatest: true }),
+    async () => ({ version: [2, 3000, 1056491763], isLatest: true }),
+  ]);
+
+  assert.deepEqual(version, [2, 3000, 1056685290]);
+});
+
+test('resolveWhatsAppWebVersion skips a source that reports an error', async () => {
+  const version = await resolveWhatsAppWebVersion([
+    async () => ({ version: [2, 3000, 1], isLatest: false, error: { message: 'no revision' } }),
+    async () => {
+      throw new Error('network unavailable');
+    },
+    async () => ({ version: [2, 3000, 1056491763], isLatest: true }),
+  ]);
+
+  assert.deepEqual(version, [2, 3000, 1056491763]);
+});
+
+test('resolveWhatsAppWebVersion falls back when every source fails', async () => {
+  const version = await resolveWhatsAppWebVersion([
+    async () => {
+      throw new Error('network unavailable');
+    },
+  ]);
 
   assert.deepEqual(version, FALLBACK_WHATSAPP_WEB_VERSION);
 });

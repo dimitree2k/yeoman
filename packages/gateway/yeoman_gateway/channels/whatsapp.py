@@ -2408,11 +2408,31 @@ class WhatsAppChannel(BaseChannel):
                         event.chat_jid,
                         event.message_id,
                     )
+                    await self._archive_dropped_media(event)
                     return
                 await asyncio.sleep(INBOUND_HISTORY_RETRY_SECONDS * attempt)
         if denied:
             return
         await self._enrich_and_publish_inbound(event, ambient_candidate)
+
+    async def _archive_dropped_media(self, event: InboundEvent) -> None:
+        """Transcribe or describe the media of a message that will not be processed.
+
+        The raw line is already archived and stays context for the chat, but a voice
+        message is empty there until its transcript exists. Transcription needs no
+        history, so a message dropped during a history pause still gets one.
+        """
+        if not event.media_kind:
+            return
+        try:
+            await self._enrich_primary_media_event(event)
+        except Exception as e:
+            logger.warning(
+                "WhatsApp media enrichment for dropped message failed {}: chat={} message_id={}",
+                e.__class__.__name__,
+                event.chat_jid,
+                event.message_id,
+            )
 
     async def _admit_inbound_event(self, event):
         ambient_candidate = False

@@ -7,6 +7,7 @@ import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   normalizeMessageContent,
   WAMessageStubType,
@@ -37,7 +38,7 @@ const OUTBOUND_SELF_FILTER_CLEANUP_INTERVAL_MS = 30_000;
 const INBOUND_IMAGE_RETRY_DELAYS_MS = [250, 500, 1000];
 const QUOTED_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 const MENTION_TOKEN_PATTERN = /@([0-9]{5,})/g;
-export const FALLBACK_WHATSAPP_WEB_VERSION: [number, number, number] = [2, 3000, 1033893291];
+export const FALLBACK_WHATSAPP_WEB_VERSION: [number, number, number] = [2, 3000, 1056685290];
 const WHATSAPP_BROWSER: [string, string, string] = ['Yeoman', 'Chrome', '145.0.0'];
 const MEMBERSHIP_CORRELATION_TTL_MS = 30_000;
 const MEMBERSHIP_CORRELATION_MAX = 256;
@@ -117,17 +118,36 @@ export interface SendMediaInput {
   asSticker?: boolean;
 }
 
+type WhatsAppVersionResult = {
+  version: [number, number, number];
+  isLatest?: boolean;
+  error?: unknown;
+};
+
+/**
+ * WhatsApp refuses logins (status 405) from clients that announce a Web version it
+ * has retired. The live service worker is the authority; Baileys' published file can
+ * lag it by days, so it is only the second source, and the constant is the last.
+ */
 export async function resolveWhatsAppWebVersion(
-  fetchVersion: () => Promise<{ version: [number, number, number]; isLatest?: boolean }> =
-    fetchLatestBaileysVersion,
+  sources: Array<() => Promise<WhatsAppVersionResult>> = [
+    fetchLatestWaWebVersion as () => Promise<WhatsAppVersionResult>,
+    fetchLatestBaileysVersion as () => Promise<WhatsAppVersionResult>,
+  ],
 ): Promise<[number, number, number]> {
-  try {
-    const latest = await fetchVersion();
-    return latest.version;
-  } catch (err) {
-    console.warn(`Failed to fetch latest WhatsApp Web version; using fallback: ${safeErrorMessage(err)}`);
-    return FALLBACK_WHATSAPP_WEB_VERSION;
+  for (const fetchVersion of sources) {
+    try {
+      const latest = await fetchVersion();
+      if (latest.error === undefined) {
+        return latest.version;
+      }
+      console.warn(`WhatsApp Web version source failed: ${safeErrorMessage(latest.error)}`);
+    } catch (err) {
+      console.warn(`WhatsApp Web version source failed: ${safeErrorMessage(err)}`);
+    }
   }
+  console.warn('No WhatsApp Web version source answered; using fallback');
+  return FALLBACK_WHATSAPP_WEB_VERSION;
 }
 
 export interface SendPollInput {
@@ -269,6 +289,14 @@ export function resolveParticipantJid(msg: any, remoteJidRaw: string, isGroup: b
   }
   const participantJidRaw = msg?.key?.participant || msg?.participant || remoteJidRaw;
   return normalizeJid(String(participantJidRaw || ''));
+}
+
+/** Longest a message waits for the previous message of its chat before it is handled. */
+export const INBOUND_ORDER_WAIT_MS = 60_000;
+
+function providerSeconds(msg: any): number {
+  const value = Number(msg?.messageTimestamp ?? NaN);
+  return Number.isFinite(value) ? value : Number.MAX_SAFE_INTEGER;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -620,6 +648,8 @@ export class WhatsAppClient {
   private budget!: ConnectBudget;
   private wakeLoopFn: (() => void) | null = null;
   private healthyTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly inboundChains = new Map<string, Promise<void>>();
+  inboundOrderWaitMs = INBOUND_ORDER_WAIT_MS;
   private emittedHoldKey = '';
   private lastError: string | undefined;
   private lastMessageAt: number | undefined;
@@ -2075,6 +2105,54 @@ export class WhatsAppClient {
     this.connectWaiters.clear();
   }
 
+  /**
+   * Hand one provider batch to inbound handling in WhatsApp's send order.
+   *
+   * A media message is emitted only after its download, so handling messages in parallel
+   * let a later text overtake earlier voice notes (seen after the 2026-12-01 reconnect: a
+   * request to summarize voice notes was answered before they arrived). Each chat is a
+   * chain: a message waits for the previous one of its chat, at most
+   * INBOUND_ORDER_WAIT_MS, so a stuck download delays the chat but never stalls it.
+   */
+  dispatchInboundBatch(messages: any[]): Promise<void>[] {
+    const ordered = messages
+      .map((msg, index) => ({ msg, index, at: providerSeconds(msg) }))
+      .sort((a, b) => a.at - b.at || a.index - b.index)
+      .map(({ msg }) => msg);
+    const runs: Promise<void>[] = [];
+    for (const msg of ordered) {
+      // Votes are counted here and never become events: they carry voter identities.
+      if (normalizeMessageContent(msg?.message)?.pollUpdateMessage) {
+        void this.handlePollVote(msg).catch((err) =>
+          this.options.onError(`poll_vote_failed: ${safeErrorMessage(err)}`));
+        continue;
+      }
+      runs.push(this.enqueueInboundInChatOrder(msg));
+    }
+    return runs;
+  }
+
+  private enqueueInboundInChatOrder(msg: any): Promise<void> {
+    const chat = String(msg?.key?.remoteJid || '');
+    const previous = this.inboundChains.get(chat);
+    const run = (async () => {
+      if (previous) {
+        await Promise.race([previous.catch(() => undefined), sleep(this.inboundOrderWaitMs)]);
+      }
+      await this.handleInboundMessage(msg);
+    })();
+    this.inboundChains.set(chat, run);
+    const forget = () => {
+      if (this.inboundChains.get(chat) === run) this.inboundChains.delete(chat);
+    };
+    // A failure stays an unhandled rejection, exactly as before the chain existed.
+    void run.then(forget, (err) => {
+      forget();
+      throw err;
+    });
+    return run;
+  }
+
   private async handleInboundMessage(msg: any): Promise<void> {
     if (!this.acceptingProviderEvents) return;
     const remoteJidRaw = String(msg?.key?.remoteJid || '');
@@ -2241,15 +2319,7 @@ export class WhatsAppClient {
     this.sock.ev.on('group-participants.update', (update: any) => this.handleParticipantUpdate(update));
     this.sock.ev.on('messages.upsert', ({ messages, type }: { messages: any[]; type: string }) => {
       if (type !== 'notify' && type !== 'append') return;
-      for (const msg of messages ?? []) {
-        // Votes are counted here and never become events: they carry voter identities.
-        if (normalizeMessageContent(msg?.message)?.pollUpdateMessage) {
-          void this.handlePollVote(msg).catch((err) =>
-            this.options.onError(`poll_vote_failed: ${safeErrorMessage(err)}`));
-          continue;
-        }
-        this.handleInboundMessage(msg);
-      }
+      this.dispatchInboundBatch(messages ?? []);
     });
   }
 

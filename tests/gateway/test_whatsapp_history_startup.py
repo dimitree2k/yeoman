@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 
 from yeoman_gateway.bus.queue import MessageBus
@@ -146,6 +147,43 @@ def test_ingest_retries_after_history_pause(tmp_path: Path) -> None:
 
     asyncio.run(run())
     assert published == ["m-1"]
+
+
+def test_dropped_message_still_gets_its_media_transcribed(tmp_path: Path) -> None:
+    channel = WhatsAppChannel(WhatsAppConfig(debounce_ms=0), MessageBus())
+    channel._chat_registry = None
+    published: list[str] = []
+    enriched: list[str] = []
+
+    async def publish(event):
+        published.append(event.message_id)
+
+    async def enrich(event):
+        enriched.append(event.message_id)
+        return event
+
+    class NeverReady(StartingHistory):
+        async def wait_until_ready(self) -> bool:
+            return False
+
+    channel._publish_event = publish  # type: ignore[method-assign]
+    channel._enrich_primary_media_event = enrich  # type: ignore[method-assign]
+
+    async def run() -> None:
+        history = NeverReady(ProjectedHistory(tmp_path / "history"), paused_reads=10)
+        history.release()
+        channel._history_projector = history
+        for message_id, media in (("voice", "audio"), ("plain", None)):
+            event = channel._parse_inbound_event(
+                {"chatJid": CHAT, "messageId": message_id, "senderId": "4915", "text": "[voice]"}
+            )
+            assert event is not None
+            event = replace(event, media_kind=media, media_path="/x.ogg" if media else None)
+            await asyncio.wait_for(channel._ingest_inbound_event(event), timeout=5)
+
+    asyncio.run(run())
+    assert published == []
+    assert enriched == ["voice"]
 
 
 def test_projector_wait_until_ready_follows_status() -> None:

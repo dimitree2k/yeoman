@@ -194,6 +194,35 @@ def test_concurrent_appends_produce_parseable_lines(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_line_for_a_sealed_month_goes_to_the_open_month(tmp_path: Path) -> None:
+    from yeoman_shared.raw_archive.verify import close_months
+
+    november = int(datetime(2026, 11, 30, 19, 0, tzinfo=UTC).timestamp() * 1000)
+    december = int(datetime(2026, 12, 1, 12, 0, tzinfo=UTC).timestamp() * 1000)
+    root = tmp_path / "raw"
+    _archive(tmp_path, clock=november).append(_event(native_id="e0", received_ms=november))
+    assert close_months(root, now_ms=december) == ["whatsapp/2026-11.jsonl"]
+
+    archive = _archive(tmp_path, clock=december)
+    assert archive.append(_event(native_id="late", received_ms=november + 1)) is True
+    assert archive.append(_event(native_id="next", received_ms=december)) is True
+
+    assert [r["native_id"] for r in _lines(root / "whatsapp" / "2026-11.jsonl")] == ["e0"]
+    december_records = _lines(root / "whatsapp" / "2026-12.jsonl")
+    assert [r["native_id"] for r in december_records] == ["late", "next"]
+    assert december_records[0]["received_ms"] == november + 1
+    assert list((tmp_path / "raw-spool").glob("*.json")) == []
+    assert archive.status().state == "ok"
+
+
+def test_line_for_an_unsealed_past_month_keeps_its_month(tmp_path: Path) -> None:
+    november = int(datetime(2026, 11, 30, 19, 0, tzinfo=UTC).timestamp() * 1000)
+    december = int(datetime(2026, 12, 1, 0, 5, tzinfo=UTC).timestamp() * 1000)
+    archive = _archive(tmp_path, clock=december)
+    assert archive.append(_event(native_id="late", received_ms=november)) is True
+    assert [r["native_id"] for r in _lines(tmp_path / "raw" / "whatsapp" / "2026-11.jsonl")] == ["late"]
+
+
 def test_write_failure_spools_then_drains_in_order(tmp_path: Path) -> None:
     archive = _archive(tmp_path)
     root = tmp_path / "raw"
