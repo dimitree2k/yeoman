@@ -7,8 +7,8 @@ import { yeomanHome } from './runtime_paths.js';
  * How many times the bridge may try to reach WhatsApp, persisted so that no restart
  * (systemd, Overseer, deploy) refills it. Mirrors yeoman_shared/disconnect_class.py.
  *
- * - needs_human (401 logged out, 403, 411, 500): zero attempts until the owner relinks.
- * - transient: at most `perHour` attempts per hour and `perDay` per 24 h; once the daily
+ * - needs_human (401 logged out, 403, 411): zero attempts until the owner relinks.
+ * - transient (408, 428, 440, 500, 503, unknown): at most `perHour` attempts per hour and `perDay` per 24 h; once the daily
  *   budget is spent, one probe every `probeIntervalMs` and nothing else.
  * - needs_restart (515): reconnect at once, not counted.
  */
@@ -21,7 +21,9 @@ const WHATSAPP_CODES: Record<number, [string, DisconnectClass]> = {
   411: ['multidevice_mismatch', 'needs_human'],
   428: ['connection_closed', 'transient'],
   440: ['connection_replaced', 'transient'],
-  500: ['bad_session', 'needs_human'],
+  // 500 also comes from transient server-side stream errors: on 2026-12-02 the same
+  // credentials reconnected after a 20 h hold. Retry within the connect budget.
+  500: ['bad_session', 'transient'],
   503: ['unavailable_service', 'transient'],
   515: ['restart_required', 'needs_restart'],
 };

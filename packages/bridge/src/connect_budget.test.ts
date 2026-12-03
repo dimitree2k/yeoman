@@ -17,6 +17,7 @@ test('logout is needs_human, 515 needs_restart, unknown transient', () => {
   assert.equal(classifyWhatsAppDisconnect(515).cls, 'needs_restart');
   assert.equal(classifyWhatsAppDisconnect(undefined).cls, 'transient');
   assert.equal(classifyWhatsAppDisconnect(999).cls, 'transient');
+  assert.equal(classifyWhatsAppDisconnect(500).cls, 'transient');
 });
 
 test('five attempts per hour, then wait for the oldest to age out', () => {
