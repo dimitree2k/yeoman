@@ -25,3 +25,8 @@ def test_override_changes_class_only() -> None:
         "connection_replaced",
         "needs_human",
     )
+
+
+def test_whatsapp_bad_session_retries_within_budget() -> None:
+    # 2026-12-02: a 500 held the bridge for 20 h; the same credentials reconnected.
+    assert classify_disconnect("whatsapp", 500) == ("bad_session", "transient")

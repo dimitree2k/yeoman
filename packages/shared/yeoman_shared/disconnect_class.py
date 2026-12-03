@@ -19,7 +19,9 @@ WHATSAPP_CODES: dict[int, tuple[str, DisconnectClass]] = {
     411: ("multidevice_mismatch", "needs_human"),
     428: ("connection_closed", "transient"),
     440: ("connection_replaced", "transient"),
-    500: ("bad_session", "needs_human"),
+    # 500 also comes from transient server-side stream errors: on 2026-12-02 the same
+    # credentials reconnected after a 20 h hold. Retry within the connect budget.
+    500: ("bad_session", "transient"),
     503: ("unavailable_service", "transient"),
     515: ("restart_required", "needs_restart"),
 }
