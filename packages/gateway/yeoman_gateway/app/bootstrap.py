@@ -5127,15 +5127,35 @@ def build_gateway_runtime(
                 return result
             return {"status": "skipped"}
 
-        async def _send_reception_owner(content: str) -> None:
+        async def _send_reception_owner(content: str) -> dict[str, Any] | None:
             target = _cron_owner_dm()
             if target is None:
                 logger.warning("reception: no owner DM configured")
-                return
+                return None
             channel, chat_id = target
-            await channels.send_now(
+            # The receipt carries the sent id, which links a quote-reply to a proposal.
+            return await channels.send_now(
                 OutboundMessage(channel=channel, chat_id=chat_id, content=content)
             )
+
+        def _answer_lesson_reply(quoted_message_id: str, action: str) -> str:
+            from yeoman_gateway.reception.lessons import LessonService, answer_owner_reply
+            from yeoman_gateway.reception.store import SentimentStore
+
+            store = SentimentStore()
+            try:
+                service = LessonService(
+                    store=store,
+                    workspace=Path(workspace),
+                    runtime_home=Path(workspace).expanduser().parent,
+                )
+                return answer_owner_reply(
+                    service, store, quoted_message_id=quoted_message_id, action=action
+                )
+            finally:
+                store.close()
+
+        policy_adapter.set_lesson_reply_handler(_answer_lesson_reply)
 
         (
             _reception_store,

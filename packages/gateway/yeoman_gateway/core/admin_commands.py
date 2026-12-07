@@ -26,6 +26,7 @@ class AdminCommandContext:
     participant: str | None
     is_group: bool
     raw_text: str
+    reply_to_message_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

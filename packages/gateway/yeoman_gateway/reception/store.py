@@ -88,6 +88,12 @@ _DDL = (
     )""",
     "CREATE INDEX IF NOT EXISTS idx_lesson_proposals_chat "
     "ON lesson_proposals(chat_id, created_ms DESC)",
+    # The owner DM that announced a proposal: a quote-reply to it names the proposal.
+    """CREATE TABLE IF NOT EXISTS lesson_proposal_messages (
+        message_id TEXT PRIMARY KEY,
+        proposal_id TEXT NOT NULL,
+        created_ms INTEGER NOT NULL
+    )""",
     """CREATE TABLE IF NOT EXISTS lesson_versions (
         chat_id TEXT NOT NULL,
         version INTEGER NOT NULL,
@@ -500,6 +506,27 @@ class SentimentStore:
             (*parameters, int(limit)),
         ).fetchall()
         return tuple(_proposal(row) for row in rows)
+
+    def link_lesson_proposal_message(
+        self, proposal_id: str, message_id: str, *, created_ms: int
+    ) -> None:
+        """Remember which owner DM announced the proposal."""
+        if not str(message_id).strip():
+            return
+        self._db().execute(
+            "INSERT OR REPLACE INTO lesson_proposal_messages(message_id, proposal_id, created_ms)"
+            " VALUES (?, ?, ?)",
+            (str(message_id), str(proposal_id), int(created_ms)),
+        )
+
+    def lesson_proposal_for_message(self, message_id: str) -> LessonProposalRow | None:
+        """The proposal an owner DM announced, or None for any other message."""
+        row = self._db().execute(
+            "SELECT p.* FROM lesson_proposal_messages m"
+            " JOIN lesson_proposals p ON p.id = m.proposal_id WHERE m.message_id=?",
+            (str(message_id),),
+        ).fetchone()
+        return None if row is None else _proposal(row)
 
     def set_lesson_proposal_status(self, proposal_id: str, status: str) -> bool:
         if status not in ("open", "accepted", "rejected", "superseded"):

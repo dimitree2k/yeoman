@@ -7,6 +7,7 @@ import json
 import re
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, override
 
@@ -104,6 +105,7 @@ def _to_admin_context(event: InboundEvent) -> AdminCommandContext:
         participant=event.participant,
         is_group=event.is_group,
         raw_text=event.content,
+        reply_to_message_id=event.reply_to_message_id,
     )
 
 
@@ -152,8 +154,11 @@ class EnginePolicyAdapter(PolicyPort):
                 StopCommandHandler(self),
                 VoiceSendCommandHandler(self),
                 NewSessionCommandHandler(self),
+                LessonReplyCommandHandler(self, "accept"),
+                LessonReplyCommandHandler(self, "reject"),
             ]
         )
+        self._lesson_reply: Callable[[str, str], str] | None = None
         self._pause_state_path = self._resolve_pause_state_path()
         self._global_pause_until_ms = 0
         self._chat_pause_until_ms: dict[str, int] = {}
@@ -1012,6 +1017,52 @@ class EnginePolicyAdapter(PolicyPort):
             return approval
         return self._admin_router.route(_to_admin_context(event))
 
+    def set_lesson_reply_handler(self, handler: Callable[[str, str], str] | None) -> None:
+        """Install ``(quoted_message_id, action) -> confirmation`` for lesson proposals."""
+        self._lesson_reply = handler
+
+    def lesson_reply_is_applicable(self, ctx: AdminCommandContext) -> bool:
+        return not ctx.is_group and bool(self._owner_policy_for_context(ctx))
+
+    def lesson_reply_handle(
+        self, ctx: AdminCommandContext, action: str, argv: list[str]
+    ) -> AdminCommandResult:
+        quoted = str(ctx.reply_to_message_id or "").strip()
+        if argv or not quoted:
+            return AdminCommandResult(
+                status="handled",
+                response=f"Antworte mit Zitat auf den Lektionsvorschlag: /{action}",
+                command_name=f"lesson-{action}",
+                outcome="invalid",
+                source="dm",
+            )
+        if self._lesson_reply is None:
+            return AdminCommandResult(
+                status="handled",
+                response="Lektionsvorschläge sind gerade nicht verfügbar.",
+                command_name=f"lesson-{action}",
+                outcome="unavailable",
+                source="dm",
+            )
+        try:
+            response = self._lesson_reply(quoted, action)
+        except Exception as exc:
+            logger.warning("lesson reply failed error_type={}", type(exc).__name__)
+            return AdminCommandResult(
+                status="handled",
+                response="Konnte den Vorschlag nicht bearbeiten. Nichts geändert.",
+                command_name=f"lesson-{action}",
+                outcome="error",
+                source="dm",
+            )
+        return AdminCommandResult(
+            status="handled",
+            response=response,
+            command_name=f"lesson-{action}",
+            outcome="applied",
+            source="dm",
+        )
+
     def session_boundary_is_applicable(self, ctx: AdminCommandContext) -> bool:
         return bool(self._owner_policy_for_context(ctx))
 
@@ -1464,6 +1515,7 @@ class EnginePolicyAdapter(PolicyPort):
                     "- /stop all or /pause all — pause all chats until /start all",
                     "- /pause all <duration> — pause all chats for any duration",
                     "- /start all — resume all chats",
+                    "- /accept or /reject — quote-reply to a lesson proposal (owner)",
                 ]
             )
         if self.panic_is_applicable(ctx):
@@ -1694,6 +1746,26 @@ class NewSessionCommandHandler(AdminCommandHandler):
 
     def help_hint(self) -> str:
         return "/new"
+
+
+class LessonReplyCommandHandler(AdminCommandHandler):
+    """Owner quote-reply `/accept` or `/reject` on a reception lesson proposal DM."""
+
+    def __init__(self, adapter: EnginePolicyAdapter, action: str) -> None:
+        self._adapter = adapter
+        self._action = action
+
+    def namespace(self) -> str:
+        return self._action
+
+    def is_applicable(self, ctx: AdminCommandContext) -> bool:
+        return self._adapter.lesson_reply_is_applicable(ctx)
+
+    def handle(self, ctx: AdminCommandContext, argv: list[str]) -> AdminCommandResult:
+        return self._adapter.lesson_reply_handle(ctx, self._action, argv)
+
+    def help_hint(self) -> str:
+        return f"/{self._action} (Zitat-Antwort auf einen Lektionsvorschlag)"
 
 
 class CommandCatalogCommandHandler(AdminCommandHandler):

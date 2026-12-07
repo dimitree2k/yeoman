@@ -43,6 +43,8 @@ MAX_DIFF_CHARS = 4_000
 DAY_MS = 86_400_000
 #: Only one approval mode exists.  ``auto`` is intentionally not implemented yet.
 LESSONS_APPROVAL_MODES: tuple[str, ...] = ("owner",)
+OWNER_REPLY_ACCEPT = "/accept"
+OWNER_REPLY_REJECT = "/reject"
 CHAT_KEY_RE = re.compile(r"[^0-9-]")
 _PHONE = re.compile(r"^\+?\d[\d\s().\-/]{4,}\d$")
 _LESSON_KEYS = ("situation", "effect", "change", "evidence_ids")
@@ -740,13 +742,27 @@ class LessonProposer:
 
     async def _notify_owner(self, chat_id: str, proposal_id: str, diff: str, *, title: str) -> None:
         try:
-            await self._send_owner(
+            receipt = await self._send_owner(
                 f"Reception {title} für {chat_key(chat_id)}\n\n{diff}\n\n"
-                f"Annehmen: yeoman sentiment lessons accept {proposal_id}\n"
-                f"Ablehnen: yeoman sentiment lessons reject {proposal_id}"
+                f"Antworte mit Zitat auf diese Nachricht: {OWNER_REPLY_ACCEPT} oder "
+                f"{OWNER_REPLY_REJECT}\n"
+                f"CLI: yeoman sentiment lessons accept|reject {proposal_id}"
             )
         except Exception as exc:  # noqa: BLE001 - the proposal is stored regardless
             logger.warning("reception_lessons_owner_dm_failed error_type={}", type(exc).__name__)
+            return
+        message_id = (
+            str(receipt.get("provider_message_id") or "").strip()
+            if isinstance(receipt, Mapping)
+            else ""
+        )
+        if not message_id:
+            # Without the sent id a quote-reply cannot name the proposal; the CLI still can.
+            logger.warning("reception_lessons_owner_dm_no_message_id proposal={}", proposal_id)
+            return
+        self._store.link_lesson_proposal_message(
+            proposal_id, message_id, created_ms=_now_ms()
+        )
 
     async def propose_trial_rollback(
         self, chat_id: str, *, now_ms: int | None = None
@@ -978,6 +994,41 @@ class LessonService:
             logger.warning("reception_lessons_git_commit_failed code={}", commit.returncode)
 
 
+def answer_owner_reply(
+    service: LessonService, store: SentimentStore, *, quoted_message_id: str, action: str
+) -> str:
+    """Accept or reject the proposal a quoted owner DM announced; return the confirmation.
+
+    The quoted message id is the only link to a proposal, so a command that quotes any
+    other message changes nothing.
+    """
+    proposal = store.lesson_proposal_for_message(str(quoted_message_id))
+    if proposal is None:
+        return (
+            "Diese Nachricht ist kein Lektionsvorschlag. Antworte mit Zitat auf den "
+            f"Vorschlag selbst: {OWNER_REPLY_ACCEPT} oder {OWNER_REPLY_REJECT}."
+        )
+    if proposal.status != "open":
+        state = {
+            "accepted": "schon angenommen",
+            "rejected": "schon abgelehnt",
+            "superseded": "durch einen neueren Vorschlag ersetzt",
+        }.get(proposal.status, proposal.status)
+        return f"Vorschlag {proposal.id} ist {state}. Nichts geändert."
+    target = chat_key(proposal.chat_id)
+    if action == "accept":
+        result = service.accept(proposal.id)
+        if result.get("status") != "ok":
+            return f"Annehmen fehlgeschlagen ({result.get('code')}). Nichts geändert."
+        return f"Angenommen: Lessons v{result.get('version')} für {target} ist aktiv."
+    if action == "reject":
+        result = service.reject(proposal.id)
+        if result.get("status") != "ok":
+            return f"Ablehnen fehlgeschlagen ({result.get('code')}). Nichts geändert."
+        return f"Abgelehnt: Vorschlag für {target} verworfen, Lessons unverändert."
+    raise ValueError(f"unknown lesson reply action: {action}")
+
+
 class LessonsJob:
     """Monday proposer + trial watch, after the existing reception digest tick."""
 
@@ -1041,6 +1092,8 @@ __all__ = [
     "LESSONS_ROUTE",
     "MAX_LESSONS",
     "MAX_LESSONS_CHARS",
+    "OWNER_REPLY_ACCEPT",
+    "OWNER_REPLY_REJECT",
     "AdmissionResult",
     "Evidence",
     "LessonItem",
@@ -1054,6 +1107,7 @@ __all__ = [
     "chat_key",
     "collect_proposer_input",
     "compose_persona_with_lessons",
+    "answer_owner_reply",
     "lessons_path",
     "load_lessons_text",
     "parse_lessons_text",
