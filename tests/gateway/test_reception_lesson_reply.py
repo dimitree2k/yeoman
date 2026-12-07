@@ -204,3 +204,25 @@ def test_lesson_reply_without_handler_says_unavailable(tmp_path: Path) -> None:
     adapter = _adapter(tmp_path)
     result = adapter.route_admin_command(_dm("/accept"))
     assert result is not None and result.outcome == "unavailable"
+
+
+def test_version_two_store_gains_the_message_link_table(tmp_path: Path) -> None:
+    import sqlite3
+
+    path = tmp_path / "ops" / "sentiment.db"
+    path.parent.mkdir(parents=True)
+    store = SentimentStore(path)
+    store._db()
+    store.close()
+    with sqlite3.connect(path) as db:
+        db.execute("DROP TABLE lesson_proposal_messages")
+        db.execute("UPDATE meta SET value='2' WHERE key='schema_version'")
+    reopened = SentimentStore(path)
+    try:
+        proposal = reopened.create_lesson_proposal(
+            chat_id=CHAT, created_ms=BASE_MS, items=_items("x"), diff_text="+x"
+        )
+        reopened.link_lesson_proposal_message(proposal.id, "DM-9", created_ms=BASE_MS)
+        assert reopened.lesson_proposal_for_message("DM-9").id == proposal.id
+    finally:
+        reopened.close()

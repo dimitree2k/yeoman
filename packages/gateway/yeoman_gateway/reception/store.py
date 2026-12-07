@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 #: One alert per chat per day is a hard rate limit, not a schedule.
 ALERT_WINDOW_MS = 24 * 60 * 60 * 1000
 
