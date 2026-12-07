@@ -551,6 +551,93 @@ async def test_market_intelligence_repairs_quote_only_answer_from_tool_evidence(
     assert any("quote-only" in str(message) for message in provider.messages[-1])
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (None, "chars=0 fenced=False json_object=none"),
+        ("AMD is up today.", "chars=16 fenced=False json_object=none"),
+        ('Sure: {"note": 1} done', "chars=22 fenced=False json_object=other"),
+        (
+            'Here it is:\n```json\n{"answer": "x", "coverage": "uncertain"}\n```\nThanks',
+            "chars=71 fenced=True json_object=contract",
+        ),
+        ("{broken {", "chars=9 fenced=False json_object=none"),
+    ],
+)
+def test_market_answer_reply_shape_describes_reply_without_text(
+    content: str | None, expected: str
+) -> None:
+    from yeoman_gateway.adapters.responder_llm import _market_answer_reply_shape
+
+    assert _market_answer_reply_shape(content) == expected
+
+
+@pytest.mark.asyncio
+async def test_market_answer_rejection_logs_reply_shape_not_text(tmp_path: Path) -> None:
+    from loguru import logger
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    provider = _MarketAnswerProvider(
+        [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    ToolCallRequest(
+                        id="market_call_1",
+                        name="market_intelligence",
+                        arguments={"query": "is AMD trading?"},
+                    )
+                ],
+            ),
+            LLMResponse(content="Prose draft one about AMD."),
+            LLMResponse(
+                content=(
+                    'Prose draft two: {"answer":"AMD is up 9.2%.","coverage":"uncertain",'
+                    '"evidence_ids":["market_call_1:quote:0"]}'
+                )
+            ),
+        ]
+    )
+    responder = LLMResponder(
+        bus=MessageBus(),
+        provider=provider,
+        workspace=workspace,
+        max_iterations=4,
+    )
+    responder.tools.register(_MarketEvidenceTool())
+    warnings: list[str] = []
+    sink = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
+    try:
+        out = await responder.generate_reply(
+            InboundEvent(
+                channel="whatsapp",
+                chat_id="group@g.us",
+                sender_id="u1",
+                content="Arvid, is AMD trading?",
+                is_group=True,
+                mentioned_bot=True,
+            ),
+            PolicyDecision(
+                accept_message=True,
+                should_respond=True,
+                allowed_tools=frozenset({"market_intelligence"}),
+                reason="test",
+            ),
+        )
+    finally:
+        logger.remove(sink)
+        await responder.aclose()
+
+    assert provider.calls == 3
+    assert out.startswith("AMD: 9.2%")
+    market_warnings = [line for line in warnings if "market answer" in line.lower()]
+    assert len(market_warnings) == 2
+    assert "chars=26 fenced=False json_object=none" in market_warnings[0]
+    assert "json_object=contract" in market_warnings[1]
+    assert not any("Prose draft" in line for line in market_warnings)
+
+
 @pytest.mark.asyncio
 async def test_reasoning_content_is_replayed_after_tool_call(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
