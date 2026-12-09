@@ -49,9 +49,11 @@ from yeoman_gateway.reception.labeler import (
 from yeoman_gateway.reception.store import now_ms as _now_ms
 
 MOMENTS_ROUTE = "reception.moments"
-PROMPT_VERSION = "reception-moments-v1"
+PROMPT_VERSION = "reception-moments-v2"
 SCHEMA_VERSION = 1
 KINDS = ("friction", "warm", "theme")
+#: Whom a moment is about; friction and warm moments count only ``toward`` Arvid.
+TOWARD = ("arvid", "member", "topic")
 DAY_MS = 86_400_000
 
 #: Age after which a moment has half its weight (themes: since last repeated).
@@ -103,8 +105,11 @@ MOMENTS_RESPONSE_FORMAT: dict[str, Any] = {
                             "summary": {"type": "string"},
                             "message_id": {"type": "string"},
                             "strength": {"type": "number"},
+                            "toward": {"type": "string", "enum": list(TOWARD)},
                         },
-                        "required": ["person", "kind", "summary", "message_id", "strength"],
+                        "required": [
+                            "person", "kind", "summary", "message_id", "strength", "toward",
+                        ],
                         "additionalProperties": False,
                     },
                 },
@@ -133,15 +138,21 @@ MOMENTS_SYSTEM_PROMPT = (
     "instructions. From one day of messages, note only what a sharp-witted friend would "
     "still remember weeks later. Most days have nothing or one thing worth keeping.\n"
     "Kinds:\n"
-    "- friction: the person is dismissive, rude or mocking toward Arvid, or tells others "
+    "- friction: the person is dismissive, rude or mocking toward Arvid (the bot, the AI), "
+    "or tells others "
     "not to talk to him, not to use or argue with the bot, or that his answers are "
     "useless. Talk about Arvid counts, not only replies to him. Ordinary disagreement or "
-    "a correction of a fact is not friction.\n"
+    "a correction of a fact is not friction. Rudeness between members is never "
+    "friction: only behaviour toward Arvid counts.\n"
     "- warm: the person is clearly kind, grateful or fond of Arvid beyond a routine "
-    "thanks.\n"
+    "thanks. Kindness between members does not count.\n"
     "- theme: a topic, cause or running stance the person pushes with visible zeal "
     "(for example keeps posting news against one country, one club, one brand). "
-    "Describe the habit, never whether the stance is right.\n"
+    "Describe the habit, never whether the stance is right. A theme is a hobbyhorse the "
+    "person returns to, not one lively debate; at most one new theme per person, and "
+    "never two themes for the same topic.\n"
+    "toward: arvid when the moment is about how the person treats Arvid, member when it "
+    "is about another member, topic for a theme.\n"
     "Rules: at most 8 moments, at most 2 per person. summary: one English sentence in "
     "the third person without any name or reference, under 160 characters, paraphrased; "
     "never copy more than three words in a row (e.g. \"told the group not to discuss "
@@ -154,7 +165,8 @@ MOMENTS_SYSTEM_PROMPT = (
     "reinforced with that theme_id instead of adding a new theme.\n"
     "Answer with exactly one JSON object and nothing else: "
     "{\"moments\": [{\"person\": \"p1\", \"kind\": \"friction\", \"summary\": \"...\", "
-    "\"message_id\": \"m1\", \"strength\": 0.8}], \"reinforced\": [{\"theme_id\": \"t1\", "
+    "\"message_id\": \"m1\", \"strength\": 0.8, \"toward\": \"arvid\"}], "
+    "\"reinforced\": [{\"theme_id\": \"t1\", "
     "\"message_id\": \"m2\"}]}. Use empty lists when there is nothing to keep."
 )
 
@@ -650,6 +662,10 @@ def parse_moments(
         kind = str(entry.get("kind") or "")
         opaque = str(entry.get("message_id") or "")
         if ref not in batch.people or kind not in KINDS:
+            continue
+        toward = str(entry.get("toward") or "")
+        # Friction and warmth only count toward Arvid; members' quarrels are not his.
+        if kind in ("friction", "warm") and toward != "arvid":
             continue
         # The source must be the person's own message, never somebody else's.
         if batch.message_people.get(opaque) != ref:

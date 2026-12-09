@@ -227,16 +227,19 @@ def test_parse_keeps_only_valid_own_messages_and_clean_summaries() -> None:
     )
     raw = json.dumps({
         "moments": [
-            {"person": "p1", "kind": "friction", "message_id": "m1", "strength": 0.9,
+            {"person": "p1", "kind": "friction", "message_id": "m1", "strength": 0.9, "toward": "arvid",
              "summary": "told the group not to discuss things with the bot"},
+            # Rudeness toward another member is not about Arvid: dropped.
+            {"person": "p2", "kind": "friction", "message_id": "m3", "strength": 0.9,
+             "toward": "member", "summary": "mocked another member"},
             # Someone else's message as evidence: dropped.
-            {"person": "p1", "kind": "theme", "message_id": "m3", "strength": 0.5,
+            {"person": "p1", "kind": "theme", "message_id": "m3", "strength": 0.5, "toward": "topic",
              "summary": "posts about sanctions"},
             # A summary leaking an opaque reference: dropped.
-            {"person": "p2", "kind": "warm", "message_id": "m3", "strength": 0.5,
+            {"person": "p2", "kind": "warm", "message_id": "m3", "strength": 0.5, "toward": "arvid",
              "summary": "agreed with p1"},
             # Arvid's own message is never a person's evidence.
-            {"person": "p2", "kind": "warm", "message_id": "m2", "strength": 0.5,
+            {"person": "p2", "kind": "warm", "message_id": "m2", "strength": 0.5, "toward": "arvid",
              "summary": "was nice"},
         ],
         "reinforced": [{"theme_id": "t1", "message_id": "m3"}, {"theme_id": "t9", "message_id": "m3"}],
@@ -292,7 +295,7 @@ async def test_extractor_stores_moments_once_per_day_and_reader_offers_them(
     store = MomentStore(tmp_path / "moments.db")
     route = _Route({
         "moments": [
-            {"person": "p1", "kind": "friction", "message_id": "m1", "strength": 0.9,
+            {"person": "p1", "kind": "friction", "message_id": "m1", "strength": 0.9, "toward": "arvid",
              "summary": "told the group not to discuss things with the bot"},
         ],
         "reinforced": [],
