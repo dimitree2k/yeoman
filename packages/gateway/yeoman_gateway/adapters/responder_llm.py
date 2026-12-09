@@ -3947,6 +3947,25 @@ class LLMResponder(ResponderPort):
                 block = ""
             if block:
                 metadata["_reception_stance_text"] = block
+        elif (
+            getattr(self, "_reception_stance", None) is not None
+            and str(route_channel) == "whatsapp"
+            and hasattr(self._reception_stance, "cross_chat_block")
+        ):
+            # An opted-in person's memory follows them: tone everywhere, callbacks in
+            # their own DM only. The owner switches this on per contact.
+            try:
+                block = self._reception_stance.cross_chat_block(
+                    route_channel,
+                    route_chat_id,
+                    str(metadata.get("sender_id") or getattr(event, "sender_id", "") or ""),
+                    now_ms=int(time.time() * 1000),
+                    snapshot=history_snapshot,
+                )
+            except Exception:  # noqa: BLE001 - cross-chat memory is advisory
+                block = ""
+            if block:
+                metadata["_reception_stance_text"] = block
         # Inject contacts roster for group chats with disclosure enabled
         if decision.contacts_disclosure and event.is_group:
             roster_text = self._knowledge_roster_text(

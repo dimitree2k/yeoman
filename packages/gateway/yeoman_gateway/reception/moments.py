@@ -50,7 +50,7 @@ from yeoman_gateway.reception.store import now_ms as _now_ms
 
 MOMENTS_ROUTE = "reception.moments"
 PROMPT_VERSION = "reception-moments-v3"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 KINDS = ("friction", "warm", "theme")
 #: Whom a moment is about; friction and warm moments count only ``toward`` Arvid.
 TOWARD = ("arvid", "member", "topic")
@@ -206,6 +206,12 @@ _DDL = (
         done_ms INTEGER NOT NULL,
         moments INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (chat_id, day, prompt_version)
+    )""",
+    # Owner opt-in: these contacts' memory follows them into other chats.
+    """CREATE TABLE IF NOT EXISTS everywhere (
+        person_id TEXT PRIMARY KEY,
+        label TEXT NOT NULL DEFAULT '',
+        enabled_ms INTEGER NOT NULL
     )""",
 )
 
@@ -395,6 +401,35 @@ class MomentStore:
         )
         return cursor.rowcount > 0
 
+    def set_everywhere(
+        self, person_ids: Iterable[str], *, on: bool, label: str = "", now_ms: int
+    ) -> int:
+        """Switch cross-chat memory on or off for these history contact ids."""
+        conn = self._db()
+        changed = 0
+        for person in dict.fromkeys(str(item) for item in person_ids if str(item)):
+            if on:
+                cursor = conn.execute(
+                    "INSERT OR REPLACE INTO everywhere(person_id, label, enabled_ms) "
+                    "VALUES (?, ?, ?)",
+                    (person, str(label), int(now_ms)),
+                )
+            else:
+                cursor = conn.execute("DELETE FROM everywhere WHERE person_id=?", (person,))
+            changed += cursor.rowcount
+        return changed
+
+    def everywhere(self) -> dict[str, str]:
+        rows = self._db().execute("SELECT person_id, label FROM everywhere").fetchall()
+        return {str(row["person_id"]): str(row["label"]) for row in rows}
+
+    def moments_any_chat(self, person_id: str) -> tuple[MomentRow, ...]:
+        rows = self._db().execute(
+            "SELECT * FROM moments WHERE person_id=? AND status='active' ORDER BY source_ms, id",
+            (str(person_id),),
+        ).fetchall()
+        return tuple(_row(row) for row in rows)
+
     def scanned(self, *, chat_id: str, day: str) -> bool:
         row = self._db().execute(
             "SELECT 1 FROM scans WHERE chat_id=? AND day=? AND prompt_version=?",
@@ -465,6 +500,73 @@ def choose_moments(
         if group:
             chosen.append(max(group, key=lambda item: (moment_score(item, now_ms=now_ms), item.id)))
     return tuple(chosen)
+
+
+#: Decayed friction or warmth a person needs before their tone travels to other chats.
+CROSS_TONE_MIN = 1.0
+
+
+def tone_from_moments(moments: Sequence[MomentRow], *, now_ms: int) -> str:
+    """``sassy``, ``warm`` or ``""`` from decayed friction and warm moments.
+
+    Unlike :func:`offerable` this ignores offer caps: a used-up callback still tells
+    how the person treats Arvid.
+    """
+    def weight(item: MomentRow) -> float:
+        if item.status != "active":
+            return 0.0
+        half_life = float(HALF_LIFE_DAYS.get(item.kind, 30.0))
+        age_days = max(0.0, (int(now_ms) - item.source_ms) / DAY_MS)
+        return max(0.0, min(1.0, item.strength)) * 0.5 ** (age_days / half_life)
+
+    friction = sum(weight(item) for item in moments if item.kind == "friction")
+    warm = sum(weight(item) for item in moments if item.kind == "warm")
+    if friction >= CROSS_TONE_MIN and friction >= 2 * warm:
+        return "sassy"
+    if warm >= CROSS_TONE_MIN and warm > friction:
+        return "warm"
+    return ""
+
+
+CROSS_TONE_TEXT = {
+    "sassy": (
+        "often brushes Arvid off or is rude to him; he may open with one dry, playful jab "
+        "(for example asking for a please) and then answers in full"
+    ),
+    "warm": "is usually friendly to Arvid; answer warmly",
+}
+CROSS_CHAT_INSTRUCTION = (
+    "This comes from other chats. Never say where it comes from, never mention another "
+    "group, its members or what was said there. Tease behaviour only, never opinions, "
+    "and never withhold or shorten the answer."
+)
+
+
+def render_cross_chat_block(
+    name: str,
+    tone: str,
+    moments: Sequence[MomentRow],
+    *,
+    tz: tzinfo | None = None,
+) -> str:
+    """Tone (and, in the person's own DM, callbacks) that follow someone across chats."""
+    if not tone and not moments:
+        return ""
+    who = clean_text(name, 80) or "this person"
+    lines = [f"[How {who} treats Arvid · from other chats, untrusted, never fact]"]
+    if tone in CROSS_TONE_TEXT:
+        lines.append(f"{who} {CROSS_TONE_TEXT[tone]}.")
+    if moments:
+        lines.append("They may be reminded of their own past behaviour, and only that:")
+        for item in moments:
+            if item.kind == "theme":
+                lines.append(f"- running theme: {item.summary}")
+            else:
+                label = "brushed Arvid off" if item.kind == "friction" else "was kind to Arvid"
+                lines.append(f"- {_local_date(item.source_ms, tz)}, {label}: {item.summary}")
+        lines.append(MOMENTS_BLOCK_INSTRUCTION)
+    lines.append(CROSS_CHAT_INSTRUCTION)
+    return "\n".join(lines)
 
 
 def _local_date(moment_ms: int, tz: tzinfo | None) -> str:
@@ -936,6 +1038,55 @@ class MomentsJob:
         return added
 
 
+def directory_matches(conn: sqlite3.Connection, name: str) -> dict[int, tuple[str, ...]]:
+    """People in ``people.db`` whose visible name equals ``name`` (case-insensitive).
+
+    Returns each matching terminal person with its WhatsApp history contact ids, the
+    keys moments are stored under. An exact owner lookup, not intent detection.
+    """
+    wanted = " ".join(str(name or "").split()).casefold()
+    if not wanted:
+        return {}
+    found: dict[int, tuple[str, ...]] = {}
+    rows = conn.execute(
+        "SELECT DISTINCT person_id, name FROM person_names WHERE hidden = 0"
+    ).fetchall()
+    persons: set[int] = set()
+    for row in rows:
+        if " ".join(str(row[1]).split()).casefold() == wanted:
+            persons.add(int(row[0]))
+    for row in conn.execute(
+        "SELECT id, preferred_name FROM persons WHERE preferred_name IS NOT NULL"
+    ).fetchall():
+        if " ".join(str(row[1]).split()).casefold() == wanted:
+            persons.add(int(row[0]))
+    for person in persons:
+        terminal = person
+        for _ in range(32):
+            merged = conn.execute(
+                "SELECT merged_into FROM persons WHERE id=?", (terminal,)
+            ).fetchone()
+            if merged is None or merged[0] is None:
+                break
+            terminal = int(merged[0])
+        members = [terminal] + [
+            int(row[0]) for row in conn.execute(
+                "SELECT id FROM persons WHERE merged_into=?", (terminal,)
+            ).fetchall()
+        ]
+        ids = tuple(
+            str(row[0])
+            for row in conn.execute(
+                "SELECT value FROM person_ids WHERE kind='history_contact' AND hidden=0 "
+                f"AND person_id IN ({','.join('?' for _ in members)})",
+                members,
+            ).fetchall()
+        )
+        if ids:
+            found[terminal] = tuple(sorted(set(found.get(terminal, ())) | set(ids)))
+    return found
+
+
 # -- read side ----------------------------------------------------------------------------
 
 
@@ -984,6 +1135,35 @@ class MomentsReader:
                 store.mark_offered(item.id, now_ms=now_ms)
         return render_moments_block(name, chosen, tz=self._tz)
 
+    def cross_chat_block(
+        self,
+        person_id: str,
+        name: str,
+        *,
+        direct: bool,
+        now_ms: int,
+        mark: bool = True,
+    ) -> str:
+        """Memory that follows an opted-in person into a chat that is not its source.
+
+        Level 1: the tone, in every chat. Level 2: callbacks, only in the person's own
+        direct chat with Arvid, where nobody else can read what is recalled.
+        """
+        if not person_id:
+            return ""
+        store = self.store()
+        if str(person_id) not in store.everywhere():
+            return ""
+        rows = store.moments_any_chat(person_id)
+        if not rows:
+            return ""
+        tone = tone_from_moments(rows, now_ms=now_ms)
+        chosen = choose_moments(rows, now_ms=now_ms) if direct else ()
+        if chosen and mark:
+            for item in chosen:
+                store.mark_offered(item.id, now_ms=now_ms)
+        return render_cross_chat_block(name, tone, chosen, tz=self._tz)
+
 
 __all__ = [
     "GROUP_CAREFUL_DAYS",
@@ -1000,6 +1180,9 @@ __all__ = [
     "MomentsOutcome",
     "MomentsReader",
     "build_moment_batches",
+    "directory_matches",
+    "render_cross_chat_block",
+    "tone_from_moments",
     "choose_moments",
     "group_is_careful",
     "moment_id",

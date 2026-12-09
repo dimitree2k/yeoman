@@ -752,6 +752,53 @@ class StanceNotesReader:
                 block = f"{block}\n\n{extra}" if block else extra
         return block
 
+    def cross_chat_block(
+        self,
+        channel: str,
+        chat_id: str,
+        sender: str,
+        *,
+        now_ms: int,
+        snapshot: Any | None = None,
+    ) -> str:
+        """Memory of an opted-in person in a chat that is not reception-tuned.
+
+        Not gated by ``receptionTuning``: the owner's per-contact switch decides. Only
+        WhatsApp, because moments are keyed by WhatsApp history contacts.
+        """
+        if self._moments is None or str(channel) != "whatsapp" or not str(sender or ""):
+            return ""
+        if snapshot is None:
+            from yeoman_gateway.history.context import current_history_snapshot
+
+            snapshot = current_history_snapshot()
+        if snapshot is None:
+            return ""
+        from yeoman_gateway.history.queries import HistoryQueries
+
+        queries = HistoryQueries(snapshot)
+        person_ids = self.person_ids([sender], chat_id=chat_id, now_ms=now_ms, snapshot=snapshot)
+        if not person_ids:
+            return ""
+        person_id = person_ids[0]
+        try:
+            return str(
+                self._moments.cross_chat_block(
+                    person_id,
+                    _history_name(queries, person_id),
+                    direct=not str(chat_id).endswith("@g.us"),
+                    now_ms=now_ms,
+                )
+                or ""
+            )
+        except Exception as exc:  # noqa: BLE001 - moments are advisory
+            logger.warning(
+                "reception_cross_chat_failed chat={} error_type={}",
+                str(chat_id)[:12],
+                type(exc).__name__,
+            )
+            return ""
+
     def _group_careful(self, chat_id: str, *, now_ms: int) -> bool:
         if self._moments is None:
             return False
