@@ -3940,6 +3940,8 @@ class LLMResponder(ResponderPort):
                     metadata_principals(metadata),
                     now_ms=int(time.time() * 1000),
                     snapshot=history_snapshot,
+                    # The sender addressed Arvid: remembered moments may be offered.
+                    target=str(metadata.get("sender_id") or "") or None,
                 )
             except Exception:  # noqa: BLE001 - stance notes are advisory
                 block = ""

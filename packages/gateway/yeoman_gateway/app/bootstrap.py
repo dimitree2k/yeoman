@@ -1254,6 +1254,7 @@ def _build_participation_runtime(
             knowledge=knowledge,
             tuning=_reception_tuning,
             bounds=lambda: StanceBounds.from_config(config),
+            moments=build_moments_reader(),
         )
     knowledge_selector, knowledge_context_supplier, revalidate_knowledge = (
         build_participation_knowledge(participation, knowledge=knowledge)
@@ -2318,6 +2319,8 @@ def build_reception_jobs(
         chats=tuned_chats,
         run_hour=int(reception_config.label_hour),
     )
+    moments_job = build_moments_job(config, history=history, chats=tuned_chats)
+    stance_job = _ChainedTicks(stance_job, moments_job)
 
     lessons_clients: dict[str, object] = {}
 
@@ -2366,6 +2369,93 @@ def build_reception_jobs(
         stance_job,
         lessons_job,
     )
+
+
+class _ChainedTicks:
+    """Run several nightly ticks in order under one maintenance stage."""
+
+    def __init__(self, *jobs: object) -> None:
+        self._jobs = tuple(job for job in jobs if job is not None)
+
+    async def tick(self, *, now_ms: int | None = None) -> int:
+        total = 0
+        for job in self._jobs:
+            try:
+                total += int(await job.tick(now_ms=now_ms) or 0)  # type: ignore[attr-defined]
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one stage never stops the next
+                logger.warning(
+                    "reception_tick_failed stage={} error_type={}",
+                    type(job).__name__, type(exc).__name__,
+                )
+        return total
+
+
+def build_moments_extractor(
+    config: "Config", *, history: object, store: object | None = None
+) -> Any:
+    """The remembered-moments extractor on ``reception.moments`` (or the label route)."""
+    from yeoman_gateway.processing.model_route import RouteClient, resolve_route_key
+    from yeoman_gateway.reception.labeler import LABEL_ROUTE
+    from yeoman_gateway.reception.moments import (
+        MOMENTS_ROUTE,
+        MomentsExtractor,
+        MomentStore,
+    )
+
+    reception_config = config.processing.reception
+    route_key = resolve_route_key(
+        config,
+        str(getattr(reception_config, "moments_route", "") or MOMENTS_ROUTE),
+        str(reception_config.label_route or LABEL_ROUTE),
+    )
+    clients: dict[str, object] = {}
+
+    def client() -> object:
+        if "client" not in clients:
+            clients["client"] = RouteClient(config=config, route_key=route_key)
+        return clients["client"]
+
+    return MomentsExtractor(
+        store=store if isinstance(store, MomentStore) else MomentStore(),
+        history=history,
+        client_factory=client,
+        max_attempts=int(reception_config.max_attempts),
+        max_input_tokens=int(reception_config.max_input_tokens),
+    )
+
+
+def build_moments_job(
+    config: "Config", *, history: object, chats: Callable[[], Any]
+) -> Any:
+    from yeoman_gateway.reception.moments import MomentsJob
+
+    return MomentsJob(
+        extractor=build_moments_extractor(config, history=history),
+        chats=chats,
+        run_hour=int(config.processing.reception.label_hour),
+    )
+
+
+def build_moments_reader() -> Any:
+    """Read side: moments from ``ops/moments.db``, group mood from ``sentiment.db``."""
+    from yeoman_gateway.reception.moments import MomentsReader, MomentStore
+    from yeoman_gateway.reception.store import SentimentStore
+
+    stores: dict[str, Any] = {}
+
+    def moments() -> MomentStore:
+        if "moments" not in stores:
+            stores["moments"] = MomentStore()
+        return stores["moments"]
+
+    def labels(chat_id: str) -> Any:
+        if "sentiment" not in stores:
+            stores["sentiment"] = SentimentStore()
+        return stores["sentiment"].labels(chat_id=chat_id)
+
+    return MomentsReader(store=moments, labels=labels)
 
 
 def policy_chat_labels(policy_engine: object) -> dict[str, str]:
@@ -3587,6 +3677,7 @@ def build_gateway_runtime(
                 knowledge=knowledge_service,
                 tuning=_live_reception_tuning,
                 bounds=lambda: StanceBounds.from_config(config),
+                moments=build_moments_reader(),
             )
             if knowledge_service is not None
             else None
@@ -4700,6 +4791,42 @@ def build_gateway_runtime(
         finally:
             store.close()
 
+    async def ipc_sentiment_moments(args: dict[str, Any]) -> dict[str, Any]:
+        """Owner backfill of remembered moments for tuned chats (one chat or all)."""
+        from datetime import date
+
+        try:
+            since = date.fromisoformat(str(args["since"]))
+        except ValueError:
+            return {"status": "error", "code": "INVALID_DATE"}
+        live_engine = policy_adapter.policy_engine()
+        if live_engine is None:
+            return {"status": "error", "code": "POLICY_UNAVAILABLE"}
+        tuned = tuple(live_engine.reception_tuning_chats("whatsapp"))
+        chat_id = str(args.get("chat") or "").strip()
+        if chat_id and chat_id not in tuned:
+            return {"status": "error", "code": "CHAT_NOT_TUNED"}
+        chats = [chat_id] if chat_id else list(tuned)
+        now = int(time.time() * 1000)
+        since_ms = int(datetime(since.year, since.month, since.day).timestamp() * 1000)
+        extractor = build_moments_extractor(config, history=history_projector)
+        days = added = failed = 0
+        try:
+            for item in chats:
+                counted = await extractor.backfill(item, since_ms=since_ms, until_ms=now)
+                days += counted[0]
+                added += counted[1]
+                failed += counted[2]
+        except Exception as exc:
+            logger.exception("sentiment_moments_failed error_type={}", type(exc).__name__)
+            raise
+        finally:
+            extractor.store.close()
+        return {
+            "status": "ok", "chats": len(chats), "days": days, "moments": added,
+            "failed_days": failed,
+        }
+
     async def ipc_sentiment_lessons_propose(args: dict[str, Any]) -> dict[str, Any]:
         """Owner trigger for the weekly lessons proposer (one chat or all tuned)."""
         from yeoman_gateway.processing.model_route import RouteClient
@@ -4856,6 +4983,7 @@ def build_gateway_runtime(
         history_control_handler=history_projector.control,
         send_poll_handler=ipc_send_poll,
         sentiment_run_handler=ipc_sentiment_run,
+        sentiment_moments_handler=ipc_sentiment_moments,
         sentiment_lessons_propose_handler=ipc_sentiment_lessons_propose,
         sentiment_lessons_accept_handler=ipc_sentiment_lessons_accept,
         sentiment_lessons_reject_handler=ipc_sentiment_lessons_reject,

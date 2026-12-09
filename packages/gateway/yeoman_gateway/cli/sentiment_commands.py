@@ -181,6 +181,58 @@ def sentiment_run(
         raise typer.Exit(1)
 
 
+@sentiment_app.command("moments")
+def sentiment_moments(
+    since: str | None = typer.Option(
+        None, "--since", help="Read history from this date (YYYY-MM-DD); default 90 days"
+    ),
+    chat: str | None = typer.Option(None, "--chat", help="One chat id or comment name"),
+) -> None:
+    """Backfill Arvid's remembered moments for tuned chats (owner-only)."""
+    from yeoman_shared.config.loader import load_config
+
+    try:
+        start = date.fromisoformat(since) if since else (
+            datetime.now(timezone.utc).date() - timedelta(days=90)
+        )
+    except ValueError:
+        console.print("[red]--since must be YYYY-MM-DD[/red]")
+        raise typer.Exit(2) from None
+    chat_id = ""
+    if chat:
+        from yeoman_gateway.reception.report import resolve_chat_selector
+
+        labels, enabled = _policy_tuned_chat_maps()
+        selected = resolve_chat_selector(chat, chat_comments=labels, chat_ids=enabled)
+        if selected is None:
+            console.print(f"[red]Unbekannter oder nicht getunter Chat:[/red] {chat}")
+            raise typer.Exit(2)
+        chat_id = selected
+    socket_path = load_config().ipc.resolved_gateway_socket_path
+    try:
+        reply = asyncio.run(_request_command(
+            socket_path, "sentiment_moments",
+            {"since": start.isoformat(), "chat": chat_id}, timeout=3600,
+        ))
+    except (OSError, ValueError, TimeoutError):
+        console.print("[red]Gateway unavailable.[/red]")
+        raise typer.Exit(1) from None
+    if reply.get("status") != "ok":
+        detail = reply.get("message") or reply.get("code") or reply.get("status")
+        console.print(f"[red]Momente fehlgeschlagen:[/red] {detail}")
+        raise typer.Exit(1)
+    console.print(
+        f"[green]✓[/green] Momente gelesen: {reply.get('days', 0)} Tage, "
+        f"{reply.get('moments', 0)} neue Momente"
+    )
+    if int(reply.get("failed_days") or 0):
+        console.print(
+            f"[yellow]{reply['failed_days']} Tage fehlgeschlagen, siehe gateway.log; "
+            "ein erneuter Lauf holt sie nach.[/yellow]"
+        )
+        raise typer.Exit(1)
+
+
 @sentiment_app.command("validate")
 def sentiment_validate(
     labels: Path = typer.Option(..., "--labels", help="CSV: message_id,expected_responds,expected_stance"),
