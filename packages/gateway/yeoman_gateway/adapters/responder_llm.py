@@ -468,6 +468,27 @@ def _validate_market_answer(
     return answer.strip(), None
 
 
+def _market_answer_reply_shape(content: str | None) -> str:
+    """Describe a rejected market reply for the log without including its text.
+
+    `json_object` is `contract` when the reply holds an object with an `answer` key
+    somewhere inside surrounding prose, `other` for any other embedded object, and
+    `none` when no JSON object can be decoded from the reply.
+    """
+    text = str(content or "").strip()
+    json_object = "none"
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\{", text):
+        try:
+            value, _end = decoder.raw_decode(text, match.start())
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            json_object = "contract" if "answer" in value else "other"
+            break
+    return f"chars={len(text)} fenced={'```' in text} json_object={json_object}"
+
+
 def _market_answer_fallback(evidence: dict[str, dict[str, Any]]) -> str:
     parts: list[str] = []
     has_catalyst_evidence = False
@@ -2675,15 +2696,17 @@ class LLMResponder(ResponderPort):
                     if validated_answer is None:
                         if market_contract_repair_attempted:
                             logger.warning(
-                                "Market answer contract failed after repair: {}",
+                                "Market answer contract failed after repair: {} {}",
                                 validation_error,
+                                _market_answer_reply_shape(response.content),
                             )
                             final_content = _market_answer_fallback(market_evidence)
                             break
                         market_contract_repair_attempted = True
                         logger.warning(
-                            "Rejecting market answer before outbound: {}",
+                            "Rejecting market answer before outbound: {} {}",
                             validation_error,
+                            _market_answer_reply_shape(response.content),
                         )
                         messages.append(
                             {
