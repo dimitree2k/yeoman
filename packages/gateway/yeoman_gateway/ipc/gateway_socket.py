@@ -43,6 +43,7 @@ class GatewaySocket:
     history_control_handler: Callable[[str, Mapping[str, Any]], Awaitable[dict[str, Any]]] | None = None
     send_poll_handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
     sentiment_run_handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
+    sentiment_moments_handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
     sentiment_lessons_propose_handler: (
         Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None
     ) = None
@@ -113,7 +114,7 @@ class GatewaySocket:
                     if (not isinstance(request, dict) or not isinstance(request.get('cmd'), str) or
                             not isinstance(request.get('args', {}), dict)):
                         raise ValueError('invalid frame')
-                    if request['cmd'] in {'history_control', 'history_read', 'knowledge_read', 'history_chats', 'knowledge_accounting', 'knowledge_statements', 'send_poll', 'sentiment_run', 'sentiment_lessons_propose', 'sentiment_lessons_accept', 'sentiment_lessons_reject', 'sentiment_lessons_rollback'} and not self._peer_is_owner(writer):
+                    if request['cmd'] in {'history_control', 'history_read', 'knowledge_read', 'history_chats', 'knowledge_accounting', 'knowledge_statements', 'send_poll', 'sentiment_run', 'sentiment_moments', 'sentiment_lessons_propose', 'sentiment_lessons_accept', 'sentiment_lessons_reject', 'sentiment_lessons_rollback'} and not self._peer_is_owner(writer):
                         response = {'status': 'error', 'code': 'OWNER_REQUIRED'}
                     elif not self._check_rate_limit():
                         response = {"status": "error", "message": "Rate limit exceeded"}
@@ -225,6 +226,20 @@ class GatewaySocket:
                 return await self.sentiment_run_handler(args)
             except Exception:
                 return {'status': 'error', 'code': 'SENTIMENT_RUN_FAILED'}
+
+        if cmd == 'sentiment_moments':
+            fields = {'since', 'chat'}
+            if (set(request) != {'cmd', 'args'} or set(args) != fields
+                    or not isinstance(args['since'], str) or not args['since']
+                    or not isinstance(args['chat'], str)
+                    or (args['chat'] and '@' not in args['chat'])):
+                return {'status': 'error', 'code': 'INVALID_SENTIMENT'}
+            if self.sentiment_moments_handler is None:
+                return {'status': 'disabled'}
+            try:
+                return await self.sentiment_moments_handler(args)
+            except Exception:
+                return {'status': 'error', 'code': 'SENTIMENT_MOMENTS_FAILED'}
 
         if cmd == 'sentiment_lessons_propose':
             if (

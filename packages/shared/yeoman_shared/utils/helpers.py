@@ -29,6 +29,7 @@ OPERATIONAL_STORE_PATHS = {
     "group_reminder_quota": "ops/group-reminder-quota.json",
     "group_decisions": "ops/group-decisions.db",
     "sentiment": "ops/sentiment.db",
+    "moments": "ops/moments.db",
 }
 
 

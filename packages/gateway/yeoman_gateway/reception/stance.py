@@ -37,8 +37,23 @@ STANCE_BLOCK_HEADER = (
 )
 STANCE_INSTRUCTION = (
     "Context for choosing whether and how to answer, not a rule. Someone often hostile "
-    "tends not to want replies; keeping it short usually lands better than arguing on."
+    "tends not to want uninvited replies; keeping it short usually lands better than "
+    "arguing on. When such a person asks Arvid something themselves, a tone line may say "
+    "how to answer: sassy = open with one dry, playful jab at how they treat him (for "
+    "example asking for a please), then answer in full; playful = banter back; warm = "
+    "friendly; careful = plain and short, no teasing. Tease behaviour and habits only, "
+    "never opinions, looks, private life or someone's place in the group, and never "
+    "withhold or shorten the answer."
 )
+#: Labels lose half their weight in the tone after this many days (forgiveness).
+TONE_HALF_LIFE_DAYS = 14.0
+#: Decayed weight a tone needs before it is shown at all.
+TONE_MIN_WEIGHT = 1.5
+#: Share of the decayed non-neutral weight a tone needs.
+TONE_SHARE = 0.6
+#: A remove/mute request (or repeated back-off) at this confidence makes a person careful.
+CAREFUL_MIN_CONFIDENCE = 0.75
+TONES = ("sassy", "playful", "warm", "careful")
 #: The same ordering the label-agreement report uses: strongest response, then confidence.
 _RESPONDS_RANK = {"yes": 2, "unclear": 1, "no": 0}
 _NEGATIVE = frozenset({"annoyed", "hostile"})
@@ -96,9 +111,20 @@ class StanceCounts:
     last_ms: int = 0
     source_ids: set[str] = field(default_factory=set)
     source_ms: dict[str, int] = field(default_factory=dict)
+    #: Time-decayed stance weights for the tone line (newer labels weigh more).
+    weights: dict[str, float] = field(default_factory=dict)
+    #: Confident requests to remove/mute Arvid, and to answer less.
+    remove_requests: int = 0
+    back_off: int = 0
 
-    def add(self, label: LabelRow, *, sent_ms: int, day: str) -> None:
+    def add(self, label: LabelRow, *, sent_ms: int, day: str, weight: float = 1.0) -> None:
         self.replies += 1
+        self.weights[label.stance] = self.weights.get(label.stance, 0.0) + float(weight)
+        if float(label.confidence) >= CAREFUL_MIN_CONFIDENCE:
+            if "asks_to_remove_or_mute" in label.signals:
+                self.remove_requests += 1
+            if "tells_him_to_back_off" in label.signals:
+                self.back_off += 1
         if label.stance in ("hostile", "annoyed", "playful", "positive", "neutral"):
             setattr(self, label.stance, getattr(self, label.stance) + 1)
         for signal in label.signals:
@@ -128,6 +154,48 @@ class StanceCounts:
             "last_ms": self.last_ms,
             "sources": sorted(self.source_ids),
         }
+
+
+def decay_weight(age_ms: int, *, half_life_days: float = TONE_HALF_LIFE_DAYS) -> float:
+    """Weight of one label that is ``age_ms`` old: 1.0 today, 0.5 after one half-life."""
+    age_days = max(0.0, float(age_ms) / DAY_MS)
+    return 0.5 ** (age_days / max(0.1, float(half_life_days)))
+
+
+def tone_for(counts: StanceCounts, bounds: StanceBounds) -> str:
+    """One tone for how Arvid answers this person, or ``""`` for his default voice.
+
+    Built only from stored labels (model judgments), never from message text. A person
+    who asked to remove him, or told him to back off repeatedly, gets ``careful``: he
+    does not needle someone who wants less of him. Otherwise the decayed weights pick
+    the dominant non-neutral stance; old friction fades as newer replies arrive.
+    """
+    if counts.replies < max(1, bounds.min_replies) or len(counts.days) < max(1, bounds.min_days):
+        return ""
+    if counts.remove_requests >= 1 or counts.back_off >= 2:
+        return "careful"
+    weights = counts.weights
+    negative = weights.get("hostile", 0.0) + weights.get("annoyed", 0.0)
+    playful = weights.get("playful", 0.0)
+    positive = weights.get("positive", 0.0)
+    total = negative + playful + positive
+    if total < TONE_MIN_WEIGHT:
+        return ""
+    if negative >= TONE_MIN_WEIGHT and negative / total >= TONE_SHARE:
+        return "sassy"
+    if playful >= TONE_MIN_WEIGHT and playful / total >= TONE_SHARE:
+        return "playful"
+    if positive + playful >= TONE_MIN_WEIGHT and (positive + playful) / total >= TONE_SHARE:
+        return "warm" if positive >= playful else "playful"
+    return ""
+
+
+TONE_TEXT = {
+    "sassy": "tone sassy (often rude to Arvid; a playful jab, then the full answer)",
+    "playful": "tone playful (banters with Arvid)",
+    "warm": "tone warm (friendly toward Arvid)",
+    "careful": "tone careful (wants less of Arvid; plain, short, no teasing)",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,10 +412,11 @@ class ReceptionStanceBuilder:
                 continue
             item.person_name = name
             patterns = build_patterns(item, bounds)
-            if not patterns:
+            tone = tone_for(item, bounds)
+            if not patterns and not tone:
                 skipped += 1
                 continue
-            payload = item.hash_payload()
+            payload = {**item.hash_payload(), "tone": tone}
             input_hash = _hash(payload)
             if self._store_has_hash(chat_id, person_id, input_hash):
                 unchanged += 1
@@ -359,7 +428,7 @@ class ReceptionStanceBuilder:
                     author=name,
                     refs=tuple(sorted(item.source_ids)),
                 )
-                for pattern in patterns
+                for pattern in (*patterns, *([TONE_TEXT[tone]] if tone else []))
             )
             sources = tuple(
                 ("message", message_id, int(item.source_ms.get(message_id, 0)))
@@ -415,7 +484,12 @@ class ReceptionStanceBuilder:
             item = counts.get(person_id)
             if item is None:
                 item = counts[person_id] = StanceCounts(person_id=person_id, person_name="")
-            item.add(label, sent_ms=sent_ms, day=_local_day(sent_ms or now_ms, self._tz))
+            item.add(
+                label,
+                sent_ms=sent_ms,
+                day=_local_day(sent_ms or now_ms, self._tz),
+                weight=decay_weight(now_ms - (sent_ms or now_ms)),
+            )
         return counts, unresolved
 
     def _names(
@@ -540,7 +614,10 @@ __all__ = [
     "StanceBounds",
     "StanceBuildReport",
     "StanceCounts",
+    "TONES",
     "build_patterns",
+    "decay_weight",
+    "tone_for",
     "dedupe_reply_labels",
     "metadata_principals",
     "newest_evidence_ms",
@@ -563,10 +640,13 @@ class StanceNotesReader:
         knowledge: Any,
         tuning: Callable[[str, str], bool],
         bounds: StanceBounds | Callable[[], StanceBounds] | None = None,
+        moments: Any | None = None,
     ) -> None:
         self._knowledge = knowledge
         self._tuning = tuning
         self._bounds = bounds or StanceBounds()
+        #: :class:`~yeoman_gateway.reception.moments.MomentsReader`, when wired.
+        self._moments = moments
 
     def bounds(self) -> StanceBounds:
         return self._bounds() if callable(self._bounds) else self._bounds
@@ -612,8 +692,14 @@ class StanceNotesReader:
         *,
         now_ms: int,
         snapshot: Any | None = None,
+        target: str | None = None,
     ) -> str:
-        """One fixed block for the current window, or ``""`` when nothing renders."""
+        """One fixed block for the current window, or ``""`` when nothing renders.
+
+        ``target`` is the principal who addressed Arvid himself (the direct-reply path).
+        Only then are remembered moments about that one person appended; the
+        uninvited participation path never passes it.
+        """
         if self._knowledge is None or not self.enabled(channel, chat_id):
             return ""
         if snapshot is None:
@@ -652,7 +738,51 @@ class StanceNotesReader:
                 continue
             seen.add(view.person_id)
             chosen.extend(line.text for line in view.lines if line.kind == "stance")
-        return render_stance_block(chosen, max_chars=self.bounds().block_max_chars)
+        careful = self._group_careful(chat_id, now_ms=now_ms)
+        if careful:
+            from yeoman_gateway.reception.moments import GROUP_CAREFUL_LINE
+
+            chosen.append(GROUP_CAREFUL_LINE)
+        block = render_stance_block(chosen, max_chars=self.bounds().block_max_chars)
+        if target and not careful:
+            extra = self._moments_block(
+                chat_id, str(target), queries=queries, snapshot=snapshot, now_ms=now_ms
+            )
+            if extra:
+                block = f"{block}\n\n{extra}" if block else extra
+        return block
+
+    def _group_careful(self, chat_id: str, *, now_ms: int) -> bool:
+        if self._moments is None:
+            return False
+        try:
+            return bool(self._moments.group_careful(chat_id, now_ms=now_ms))
+        except Exception:  # noqa: BLE001 - advisory read
+            return False
+
+    def _moments_block(
+        self, chat_id: str, target: str, *, queries: Any, snapshot: Any, now_ms: int
+    ) -> str:
+        if self._moments is None:
+            return ""
+        person_ids = self.person_ids([target], chat_id=chat_id, now_ms=now_ms, snapshot=snapshot)
+        if not person_ids:
+            return ""
+        person_id = person_ids[0]
+        try:
+            return str(
+                self._moments.block_for_person(
+                    chat_id, person_id, _history_name(queries, person_id), now_ms=now_ms
+                )
+                or ""
+            )
+        except Exception as exc:  # noqa: BLE001 - moments are advisory
+            logger.warning(
+                "reception_moments_read_failed chat={} error_type={}",
+                str(chat_id)[:12],
+                type(exc).__name__,
+            )
+            return ""
 
 
 def metadata_principals(metadata: Mapping[str, Any] | None) -> tuple[str, ...]:

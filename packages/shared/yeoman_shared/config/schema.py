@@ -1096,6 +1096,9 @@ class ProcessingReceptionConfig(BaseModel):
     stance_block_max_chars: int = Field(
         default=1_500, alias="stanceBlockMaxChars", ge=200, le=8_000
     )
+    #: Remembered moments (friction, warm, running themes) for tuned chats; falls
+    #: back to the label route when ``reception.moments`` is not mapped.
+    moments_route: str = Field(default="reception.moments", alias="momentsRoute")
     #: Lessons proposer and trial week.
     lessons_route: str = Field(default="reception.lessons", alias="lessonsRoute")
     lessons_approval: Literal["owner"] = Field(default="owner", alias="lessonsApproval")
