@@ -49,7 +49,7 @@ from yeoman_gateway.reception.labeler import (
 from yeoman_gateway.reception.store import now_ms as _now_ms
 
 MOMENTS_ROUTE = "reception.moments"
-PROMPT_VERSION = "reception-moments-v2"
+PROMPT_VERSION = "reception-moments-v3"
 SCHEMA_VERSION = 1
 KINDS = ("friction", "warm", "theme")
 #: Whom a moment is about; friction and warm moments count only ``toward`` Arvid.
@@ -106,9 +106,11 @@ MOMENTS_RESPONSE_FORMAT: dict[str, Any] = {
                             "message_id": {"type": "string"},
                             "strength": {"type": "number"},
                             "toward": {"type": "string", "enum": list(TOWARD)},
+                            "sensitive": {"type": "boolean"},
                         },
                         "required": [
                             "person", "kind", "summary", "message_id", "strength", "toward",
+                            "sensitive",
                         ],
                         "additionalProperties": False,
                     },
@@ -151,6 +153,10 @@ MOMENTS_SYSTEM_PROMPT = (
     "Describe the habit, never whether the stance is right. A theme is a hobbyhorse the "
     "person returns to, not one lively debate; at most one new theme per person, and "
     "never two themes for the same topic.\n"
+    "sensitive: true when the moment touches religion, ethnicity, nationality-based "
+    "hostility, migration, crime, violence or its victims, sexuality, health or mental "
+    "health; Arvid never teases about those. Party politics, countries' foreign policy, "
+    "brands, hobbies, media and technology are not sensitive.\n"
     "toward: arvid when the moment is about how the person treats Arvid, member when it "
     "is about another member, topic for a theme.\n"
     "Rules: at most 8 moments, at most 2 per person. summary: one English sentence in "
@@ -165,7 +171,7 @@ MOMENTS_SYSTEM_PROMPT = (
     "reinforced with that theme_id instead of adding a new theme.\n"
     "Answer with exactly one JSON object and nothing else: "
     "{\"moments\": [{\"person\": \"p1\", \"kind\": \"friction\", \"summary\": \"...\", "
-    "\"message_id\": \"m1\", \"strength\": 0.8, \"toward\": \"arvid\"}], "
+    "\"message_id\": \"m1\", \"strength\": 0.8, \"toward\": \"arvid\", \"sensitive\": false}], "
     "\"reinforced\": [{\"theme_id\": \"t1\", "
     "\"message_id\": \"m2\"}]}. Use empty lists when there is nothing to keep."
 )
@@ -666,6 +672,9 @@ def parse_moments(
         toward = str(entry.get("toward") or "")
         # Friction and warmth only count toward Arvid; members' quarrels are not his.
         if kind in ("friction", "warm") and toward != "arvid":
+            continue
+        # A theme about religion, origin, crime or health is never material for a joke.
+        if kind == "theme" and entry.get("sensitive") is not False:
             continue
         # The source must be the person's own message, never somebody else's.
         if batch.message_people.get(opaque) != ref:
