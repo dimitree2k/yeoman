@@ -232,8 +232,11 @@ def test_parse_keeps_only_valid_own_messages_and_clean_summaries() -> None:
             # Rudeness toward another member is not about Arvid: dropped.
             {"person": "p2", "kind": "friction", "message_id": "m3", "strength": 0.9,
              "toward": "member", "summary": "mocked another member"},
+            # A theme the model marks sensitive is never kept.
+            {"person": "p2", "kind": "theme", "message_id": "m3", "strength": 0.9,
+             "toward": "topic", "sensitive": True, "summary": "keeps posting about a religion"},
             # Someone else's message as evidence: dropped.
-            {"person": "p1", "kind": "theme", "message_id": "m3", "strength": 0.5, "toward": "topic",
+            {"person": "p1", "kind": "theme", "message_id": "m3", "strength": 0.5, "toward": "topic", "sensitive": False,
              "summary": "posts about sanctions"},
             # A summary leaking an opaque reference: dropped.
             {"person": "p2", "kind": "warm", "message_id": "m3", "strength": 0.5, "toward": "arvid",
