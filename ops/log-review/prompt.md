@@ -22,6 +22,21 @@ database other than read-only schema checks. Message content is only allowed for
 `yeoman history read --chat <chat_id> --content --limit 5` around that message, and
 it stays out of everything you write.
 
+## Shell
+
+You do have a shell. It runs in `dontAsk` mode with a fixed allowlist, so a Bash
+command is denied when **any** part of it is not on the list. The allowed prefixes are
+`git`, `gh pr`, `uv run`, `uv sync`, `ulimit`, `timeout`, `yeoman history read`, `ls`,
+`cat`, `head`, `tail`, `wc`, `jq`, `rg`, `zgrep` and `sqlite3 -readonly`.
+
+- Do not start a command with `cd …&&`; pass paths as arguments instead
+  (`wc -c $REVIEW_DIR/index.json`, `git -C <dir> …`). `python3`, `date`, `stat` and
+  `cp` are not allowed; use `jq` for JSON.
+- A denied command means only that this command's form is not allowed. Never conclude
+  that Bash as a whole is unavailable: retry with an allowed form, and only report "no
+  shell" if a plain allowed command such as `git status` is also denied.
+- Do not try to get around a denial (no wrappers, no other interpreters).
+
 ## Steps
 
 1. Read the digest, index and ledger. An issue is *handled* when the ledger has its

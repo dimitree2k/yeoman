@@ -67,6 +67,7 @@ set +e
       "Bash(git:*)" "Bash(gh pr:*)" "Bash(uv run:*)" "Bash(uv sync:*)" "Bash(ulimit:*)" \
       "Bash(timeout:*)" "Bash(yeoman history read:*)" "Bash(ls:*)" "Bash(cat:*)" \
       "Bash(jq:*)" "Bash(rg:*)" "Bash(sqlite3 -readonly:*)" \
+      "Bash(head:*)" "Bash(tail:*)" "Bash(wc:*)" "Bash(zgrep:*)" \
     --disallowedTools "Read(~/.yeoman/.env)" "Read(~/.yeoman/secrets/**)" \
       "Read(~/.yeoman/policy.json)" "Read(**/.env)" "Bash(yeoman deploy:*)" \
       "Bash(git push --force:*)" "Bash(gh pr merge:*)" "Bash(gh pr ready:*)" \
