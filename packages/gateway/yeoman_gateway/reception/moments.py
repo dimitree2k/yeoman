@@ -151,7 +151,11 @@ MOMENTS_SYSTEM_PROMPT = (
     "person: the p-reference of the author. message_id: that person's message that shows "
     "it best. strength from 0 to 1: how memorable (1 = a line people would joke about "
     "later). Known themes per person are listed; when a message repeats one, put it under "
-    "reinforced with that theme_id instead of adding a new theme."
+    "reinforced with that theme_id instead of adding a new theme.\n"
+    "Answer with exactly one JSON object and nothing else: "
+    "{\"moments\": [{\"person\": \"p1\", \"kind\": \"friction\", \"summary\": \"...\", "
+    "\"message_id\": \"m1\", \"strength\": 0.8}], \"reinforced\": [{\"theme_id\": \"t1\", "
+    "\"message_id\": \"m2\"}]}. Use empty lists when there is nothing to keep."
 )
 
 
