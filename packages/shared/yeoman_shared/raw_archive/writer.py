@@ -470,7 +470,18 @@ class RawArchive:
         }
 
     def _month_file(self, channel: str, received_ms: int) -> Path:
-        return self.root / channel / f"{month_of(received_ms)}.jsonl"
+        path = self.root / channel / f"{month_of(received_ms)}.jsonl"
+        if month_of(received_ms) >= month_of(self._clock()):
+            return path
+        # A line that arrives after its month was sealed (a redelivered or held event)
+        # goes to the open month; the record keeps its own received_ms. Appending to the
+        # sealed 0444 file fails, and the spool drains oldest first, so one such line
+        # would otherwise hold every later line back.
+        from yeoman_shared.raw_archive.verify import latest_manifest
+
+        if path.relative_to(self.root).as_posix() in latest_manifest(self.root):
+            return self.root / channel / f"{month_of(self._clock())}.jsonl"
+        return path
 
     def _append_archive_line(
         self,
