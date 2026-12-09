@@ -380,3 +380,93 @@ def test_prompt_names_json_for_providers_that_only_take_json_object() -> None:
 
     assert "json" in MOMENTS_SYSTEM_PROMPT.lower()
     assert '"moments"' in MOMENTS_SYSTEM_PROMPT and '"reinforced"' in MOMENTS_SYSTEM_PROMPT
+
+
+# -- cross-chat memory (owner opt-in per contact) ------------------------------------------
+
+
+def test_tone_from_moments_ignores_offer_caps_and_prefers_recent_warmth() -> None:
+    from yeoman_gateway.reception.moments import tone_from_moments
+
+    rude = [_moment("friction", ident=f"f{i}", offers=3) for i in range(2)]
+    assert tone_from_moments(rude, now_ms=NOW) == "sassy"
+    kind = [_moment("warm", ident=f"w{i}") for i in range(2)]
+    assert tone_from_moments([rude[0], *kind], now_ms=NOW) == "warm"
+    assert tone_from_moments([_moment("friction", strength=0.4)], now_ms=NOW) == ""
+
+
+async def test_cross_chat_memory_needs_opt_in_and_callbacks_stay_in_the_dm(
+    tmp_path: Path,
+) -> None:
+    history = _history(tmp_path)
+    store = MomentStore(tmp_path / "moments.db")
+    try:
+        async with history.turn() as snapshot:
+            person = HistoryQueries(snapshot).principal_contact(f"{PHONE}@s.whatsapp.net", NOW)
+        assert person
+        for index in range(3):
+            store.add_moment(
+                chat_id=CHAT, person_id=str(person), kind="friction",
+                summary="told the group not to discuss things with the bot",
+                source_message_id=f"src{index}", source_ms=NOW - index * DAY_MS,
+                strength=0.8, day="d", now_ms=NOW,
+            )
+
+        class Facade:
+            def stance_notes(self, **_: Any) -> list[Any]:
+                return []
+
+        reader = StanceNotesReader(
+            knowledge=Facade(),
+            tuning=lambda channel, chat: False,
+            moments=MomentsReader(store=store),
+        )
+        dm = f"{PHONE}@s.whatsapp.net"
+        other_group = "120363999999999999@g.us"
+        later = NOW + DAY_MS
+        async with history.turn() as snapshot:
+            off = reader.cross_chat_block("whatsapp", dm, dm, now_ms=later, snapshot=snapshot)
+            store.set_everywhere([str(person)], on=True, label="Daniel", now_ms=NOW)
+            group = reader.cross_chat_block(
+                "whatsapp", other_group, dm, now_ms=later, snapshot=snapshot
+            )
+            direct = reader.cross_chat_block("whatsapp", dm, dm, now_ms=later, snapshot=snapshot)
+            telegram = reader.cross_chat_block("telegram", dm, dm, now_ms=later, snapshot=snapshot)
+        assert off == "" and telegram == ""
+        # Another group: only the tone travels, nothing that was said.
+        assert "brushes Arvid off" in group
+        assert "discuss things with the bot" not in group
+        assert "never mention another group" in group
+        # The person's own DM: their own past behaviour may come back.
+        assert "discuss things with the bot" in direct
+        assert store.set_everywhere([str(person)], on=False, now_ms=NOW) == 1
+        assert store.everywhere() == {}
+    finally:
+        store.close()
+        history.close()
+
+
+def test_directory_matches_finds_owner_names_and_follows_merges(tmp_path: Path) -> None:
+    from yeoman_gateway.people import open_people_db
+    from yeoman_gateway.reception.moments import directory_matches
+
+    conn = open_people_db(tmp_path / "people.db")
+    try:
+        for person in (1, 2, 3):
+            conn.execute(
+                "INSERT INTO persons(id, level, created_ms) VALUES (?, 'contact', 0)", (person,)
+            )
+        conn.execute("UPDATE persons SET merged_into=1 WHERE id=2")
+        conn.execute(
+            "INSERT INTO person_names(person_id, name, kind, source) VALUES "
+            "(1, 'DS', 'push_name', 'observed'), (1, 'Daniel Schweriner', 'nickname', 'owner'), "
+            "(3, 'Daniel', 'nickname', 'owner')"
+        )
+        conn.execute(
+            "INSERT INTO person_ids(person_id, kind, value, source) VALUES "
+            "(1, 'history_contact', 'c-1', 'observed'), (2, 'history_contact', 'c-2', 'observed')"
+        )
+        assert directory_matches(conn, "daniel  schweriner") == {1: ("c-1", "c-2")}
+        assert directory_matches(conn, "Nobody") == {}
+    finally:
+        conn.close()

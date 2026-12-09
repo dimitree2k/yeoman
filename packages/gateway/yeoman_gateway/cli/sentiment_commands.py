@@ -233,6 +233,56 @@ def sentiment_moments(
         raise typer.Exit(1)
 
 
+@sentiment_app.command("everywhere")
+def sentiment_everywhere(
+    name: str | None = typer.Argument(None, help="Name in the person directory"),
+    on: bool = typer.Option(True, "--on/--off", help="Switch cross-chat memory on or off"),
+) -> None:
+    """Let one person's memory follow them into other chats (owner-only).
+
+    Their tone toward Arvid travels to every chat; callbacks to their own past
+    behaviour only happen in their direct chat with Arvid. Without a name, list who
+    is switched on.
+    """
+    import time
+
+    from yeoman_gateway.people import open_people_db, people_db_path
+    from yeoman_gateway.reception.moments import MomentStore, directory_matches
+
+    store = MomentStore()
+    try:
+        if not name:
+            current = store.everywhere()
+            labels = sorted(set(current.values()))
+            console.print(
+                "Niemand eingeschaltet." if not labels
+                else "Eingeschaltet: " + ", ".join(labels)
+            )
+            return
+        conn = open_people_db(people_db_path(), readonly=True)
+        try:
+            matches = directory_matches(conn, name)
+        finally:
+            conn.close()
+        if not matches:
+            console.print(f"[red]Keine Person mit dem Namen:[/red] {name}")
+            raise typer.Exit(2)
+        if len(matches) > 1:
+            console.print(
+                f"[red]Mehrdeutig:[/red] {len(matches)} Personen heißen {name}. "
+                "Bitte einen eindeutigen Namen nehmen."
+            )
+            raise typer.Exit(2)
+        (ids,) = matches.values()
+        changed = store.set_everywhere(
+            ids, on=on, label=name.strip(), now_ms=int(time.time() * 1000)
+        )
+    finally:
+        store.close()
+    state = "an" if on else "aus"
+    console.print(f"[green]✓[/green] Gedächtnis über Chats hinweg für {name}: {state} ({changed})")
+
+
 @sentiment_app.command("validate")
 def sentiment_validate(
     labels: Path = typer.Option(..., "--labels", help="CSV: message_id,expected_responds,expected_stance"),
