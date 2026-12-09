@@ -366,3 +366,11 @@ async def test_extractor_reads_person_ids_from_history(tmp_path: Path) -> None:
     finally:
         store.close()
         history.close()
+
+
+def test_prompt_names_json_for_providers_that_only_take_json_object() -> None:
+    # DeepSeek rejects response_format json_object unless the prompt says "json".
+    from yeoman_gateway.reception.moments import MOMENTS_SYSTEM_PROMPT
+
+    assert "json" in MOMENTS_SYSTEM_PROMPT.lower()
+    assert '"moments"' in MOMENTS_SYSTEM_PROMPT and '"reinforced"' in MOMENTS_SYSTEM_PROMPT
