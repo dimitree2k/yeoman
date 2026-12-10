@@ -1268,3 +1268,49 @@ def test_arvid_unacknowledged_reads_quote_replies_and_reactions() -> None:
     liked = [row("m1", 1_000), {**arvid, "reactions": json.dumps([{"actor": "c-ben", "emoji": "😂"}])}]
     assert _arvid_unacknowledged(liked, since_ms=0) is False
     assert _arvid_unacknowledged([row("m1", 1_000)], since_ms=0) is False
+
+
+@pytest.mark.asyncio
+async def test_quote_reply_to_a_huge_paste_is_judged_on_head_and_tail() -> None:
+    """Log review 2026-12-10: two quote-replies to a 16k paste hit context_too_large."""
+    client = _Client(_payload())
+    judge = ParticipationJudge(client=client, allowed_emojis=(EMOJI,))
+    paste = "START " + "lorem ipsum " * 1350 + " END"
+    context = _context(
+        messages=[
+            {"event_id": "paste", "sender": "cara", "text": paste},
+            {"event_id": "m1", "sender": "anna", "text": "who wrote all this?",
+             "reply_to_message_id": "paste"},
+            {"event_id": "m2", "sender": "ben", "text": "too long, didn't read",
+             "reply_to_message_id": "gone"},
+        ],
+        quoted_messages=[
+            {"message_id": "paste", "sender": "cara", "text": paste, "shown": True},
+            {"message_id": "gone", "sender": "cara", "text": paste, "shown": False},
+        ],
+        current_source_ids=["m1", "m2"],
+    )
+
+    await judge.decide(_opportunity(), context)
+
+    prompt = "\n".join(item["content"] for item in client.calls[0])
+    assert "START" in prompt and "END" in prompt
+    assert prompt.count("characters omitted") == 2
+    assert len(prompt) < len(paste)
+    # The Writer's context keeps the full texts.
+    assert context["messages"][0]["text"] == paste  # type: ignore[index]
+    assert context["quoted_messages"][1]["text"] == paste  # type: ignore[index]
+
+
+def test_current_sources_are_never_shortened_for_the_judge() -> None:
+    from yeoman_gateway.processing.participation import (
+        JUDGE_CONTEXT_TEXT_CHARS,
+        _JudgeContext,
+    )
+
+    long_current = "q" * (JUDGE_CONTEXT_TEXT_CHARS * 2)
+    context = _context(
+        messages=[{"event_id": "m1", "sender": "anna", "text": long_current}],
+        current_source_ids=["m1"],
+    )
+    assert long_current in _JudgeContext.from_mapping(context).render()

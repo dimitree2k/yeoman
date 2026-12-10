@@ -193,6 +193,28 @@ def _quoted_sender(item: Mapping[str, Any]) -> str:
     return str(item.get("sender") or "?").strip() or "?"
 
 
+#: Longest text the Judge sees for a quoted or context-only message. A current source
+#: is never shortened here: it is what the Judge decides on, and the Writer bounds it.
+JUDGE_CONTEXT_TEXT_CHARS = 900
+_JUDGE_CONTEXT_TAIL_CHARS = 300
+
+
+def _judge_context_text(text: str, limit: int = JUDGE_CONTEXT_TEXT_CHARS) -> str:
+    """Head and tail of an oversized context text, with the cut stated in between.
+
+    Only the Judge's view is shortened: a long paste that someone quotes is still
+    context the Judge can place, and the Writer keeps reading the full text.
+    """
+    if len(text) <= limit:
+        return text
+    tail = min(_JUDGE_CONTEXT_TAIL_CHARS, limit // 3)
+    head = limit - tail
+    omitted = len(text) - head - tail
+    return (
+        f"{text[:head].rstrip()} [… {omitted} characters omitted …] {text[-tail:].lstrip()}"
+    )
+
+
 #: Added only when an offered trend card is among the current sources.
 JUDGE_TREND_RULES = (
     "\n- A message from Trendkarte (id starting with trend:) is a news card the owner "
@@ -1154,8 +1176,17 @@ class _JudgeContext:
             # A quote target outside the shown messages: data only, never a target id.
             lines.append(
                 f"quoted earlier message from={_quoted_sender(item)}: "
-                f"{str(item.get('text') or '').strip() or '[no text]'}"
+                f"{_judge_context_text(str(item.get('text') or '').strip()) or '[no text]'}"
             )
+        raw_current_ids = context.get("current_source_ids")
+        if raw_current_ids is None:
+            raw_current_ids = context.get("source_event_ids")
+        has_current_source_ids = isinstance(raw_current_ids, (list, tuple, set, frozenset))
+        current_source_ids = frozenset(
+            str(item).strip()
+            for item in (raw_current_ids if has_current_source_ids else ())
+            if str(item).strip()
+        )
         raw_earlier = context.get("earlier_message_ids")
         earlier_ids = {
             str(item).strip()
@@ -1181,6 +1212,9 @@ class _JudgeContext:
             sender = str(item.get("sender") or item.get("speaker") or "?").strip() or "?"
             text = str(item.get("text") or "").strip()
             media = str(item.get("media_summary") or "").strip()
+            if text and has_current_source_ids and event_id not in current_source_ids:
+                # Context only: a long paste is placed by its head and tail.
+                text = _judge_context_text(text)
             body = text if text else (f"[{media}]" if media else "[no text]")
             # The id is labelled explicitly: a bare bracketed prefix invites the model
             # to copy the brackets into evidence_ids, which then fails validation.
@@ -1191,15 +1225,6 @@ class _JudgeContext:
                 where = f'id="{reply_id}"' if target.get("shown") else "a quoted earlier message"
                 relation = f" (quote-reply to {where} from={_quoted_sender(target)})"
             lines.append(f'id="{event_id or "?"}" from={sender}{relation}: {body}')
-        raw_current_ids = context.get("current_source_ids")
-        if raw_current_ids is None:
-            raw_current_ids = context.get("source_event_ids")
-        has_current_source_ids = isinstance(raw_current_ids, (list, tuple, set, frozenset))
-        current_source_ids = frozenset(
-            str(item).strip()
-            for item in (raw_current_ids if has_current_source_ids else ())
-            if str(item).strip()
-        )
         anchor_ids: set[str] = set()
         for item in anchors:
             provider_id = str(item.get("provider_message_id") or "").strip()
