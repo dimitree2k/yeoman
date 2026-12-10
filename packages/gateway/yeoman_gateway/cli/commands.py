@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from yeoman_gateway.app.gateway_processes import _stop_gateway_processes
+
 # Import command modules for side-effect registration on the shared `app`.
 from . import a2a_commands as _a2a_commands  # noqa: F401
 from . import agent_commands as _agent_commands  # noqa: F401
@@ -28,7 +30,6 @@ from . import sentiment_commands as _sentiment_commands  # noqa: F401
 from . import status_commands as _status_commands  # noqa: F401
 from . import trends_commands as _trends_commands  # noqa: F401
 from .core import app, console
-from .gateway_commands import _stop_gateway_processes
 
 __all__ = ["app", "console", "_stop_gateway_processes"]
 

@@ -1,5 +1,7 @@
 """Typed core domain and orchestration primitives."""
 
+from typing import TYPE_CHECKING
+
 from yeoman_gateway.core.intents import (
     PersistSessionIntent,
     RecordMetricIntent,
@@ -13,7 +15,9 @@ from yeoman_gateway.core.models import (
     OutboundEvent,
     PolicyDecision,
 )
-from yeoman_gateway.core.orchestrator import Orchestrator
+
+if TYPE_CHECKING:
+    from yeoman_gateway.core.orchestrator import Orchestrator as Orchestrator
 
 __all__ = [
     "ArchivedMessage",
@@ -27,3 +31,11 @@ __all__ = [
     "SendReactionIntent",
     "SetTypingIntent",
 ]
+
+
+def __getattr__(name: str) -> object:
+    if name == "Orchestrator":
+        from yeoman_gateway.core.orchestrator import Orchestrator
+
+        return Orchestrator
+    raise AttributeError(name)
