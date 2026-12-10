@@ -2423,6 +2423,9 @@ def build_moments_extractor(
         client_factory=client,
         max_attempts=int(reception_config.max_attempts),
         max_input_tokens=int(reception_config.max_input_tokens),
+        allow_sensitive=lambda chat_id: str(chat_id) in set(
+            getattr(reception_config, "moments_sensitive_chats", ()) or ()
+        ),
     )
 
 

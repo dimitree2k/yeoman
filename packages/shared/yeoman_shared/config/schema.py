@@ -1099,6 +1099,11 @@ class ProcessingReceptionConfig(BaseModel):
     #: Remembered moments (friction, warm, running themes) for tuned chats; falls
     #: back to the label route when ``reception.moments`` is not mapped.
     moments_route: str = Field(default="reception.moments", alias="momentsRoute")
+    #: Chats whose running themes may touch religion, migration, origin or crime
+    #: (owner decision per group); everywhere else those themes are dropped.
+    moments_sensitive_chats: list[str] = Field(
+        default_factory=list, alias="momentsSensitiveChats"
+    )
     #: Lessons proposer and trial week.
     lessons_route: str = Field(default="reception.lessons", alias="lessonsRoute")
     lessons_approval: Literal["owner"] = Field(default="owner", alias="lessonsApproval")
