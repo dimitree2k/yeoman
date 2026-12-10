@@ -2,7 +2,7 @@
 """Tests for workflow chaining logic."""
 
 
-from yeoman_gateway.cron.types import CronJob, CronPayload
+from yeoman_gateway.cron.types import CronPayload
 
 
 def test_chain_depth_decrement() -> None:
@@ -29,24 +29,3 @@ def test_output_not_injected_when_disabled() -> None:
     prompt = build_chained_prompt("some output", "Do the next thing", input_from_previous=False)
     assert prompt == "Do the next thing"
     assert "[Previous step output]" not in prompt
-
-
-def test_cycle_detection() -> None:
-    from yeoman_gateway.cron.workflow_chain import detect_chain_cycle
-
-    jobs = {
-        "a": CronJob(id="a", name="A", payload=CronPayload(next_job_id="b")),
-        "b": CronJob(id="b", name="B", payload=CronPayload(next_job_id="c")),
-        "c": CronJob(id="c", name="C", payload=CronPayload(next_job_id="a")),  # cycle!
-    }
-    assert detect_chain_cycle("a", jobs, max_depth=5) is True
-
-
-def test_no_cycle() -> None:
-    from yeoman_gateway.cron.workflow_chain import detect_chain_cycle
-
-    jobs = {
-        "a": CronJob(id="a", name="A", payload=CronPayload(next_job_id="b")),
-        "b": CronJob(id="b", name="B", payload=CronPayload(next_job_id=None)),
-    }
-    assert detect_chain_cycle("a", jobs, max_depth=5) is False

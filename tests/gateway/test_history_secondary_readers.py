@@ -164,48 +164,6 @@ async def test_tool_history_read_with_repair_queued_has_one_snapshot_and_no_lock
         await p.stop()
 
 
-def test_raw_seed_requires_isolated_explicit_inputs_and_destination(tmp_path, monkeypatch):
-    from yeoman_gateway.storage.raw_seed import SeedPaths, seed_raw_archive
-    from yeoman_shared.raw_archive.writer import RawArchive
-    with pytest.raises(ValueError):
-        SeedPaths.default()
-    paths = SeedPaths(*(tmp_path / name for name in ('processing.db', 'reply.db', 'inbound', 'knowledge.db')))
-    root = tmp_path / 'isolated-raw'
-    with pytest.raises(ValueError):
-        seed_raw_archive(root, replace(paths, processing_db=__import__('pathlib').Path('/home/dm/.yeoman/data/processing/processing.db')))
-    assert not root.exists()
-    RawArchive(root, spool=tmp_path / 'spool', status_path=tmp_path / 'status')
-    paths.inbound_dir.mkdir()
-    session = paths.inbound_dir / 'whatsapp_g@g.us.jsonl'
-    session.write_text(json.dumps({'timestamp': '2020-01-01T00:00:00+00:00', 'role': 'user', 'content': 'Synthetic preserved text'}) + '\n')
-    before = session.read_bytes()
-    report = seed_raw_archive(root, paths, dry_run=True)
-    assert report.dry_run and report.per_source['session_jsonl']['written'] == 1
-    assert not list(root.glob('*/seed-*.jsonl'))
-    report = seed_raw_archive(root, paths)
-    assert report.per_source['session_jsonl']['written'] == 1 and session.read_bytes() == before
-    assert 'Synthetic preserved text' in (root / 'whatsapp' / 'seed-session_jsonl.jsonl').read_text()
-
-
-def test_short_reply_replay_refuses_runtime_defaults_and_protected_inputs(tmp_path, monkeypatch):
-    from pathlib import Path
-
-    from yeoman_gateway.short_reply.evaluation import load_replay_rows
-    opened = Mock(side_effect=AssertionError('opened'))
-    monkeypatch.setattr('yeoman_gateway.short_reply.evaluation._ro', opened)
-    for protected in (Path('/home/dm/.yeoman/data/processing/processing.db'), tmp_path / 'alias'):
-        if protected.name == 'alias':
-            protected.symlink_to('/home/dm/.yeoman/data/processing/processing.db')
-        with pytest.raises(ValueError):
-            load_replay_rows(tmp_path / 'archive.db', protected, since_ts=0)
-    opened.assert_not_called()
-    monkeypatch.undo()
-    from tests.gateway.test_short_reply_evaluation import _fixture
-    archive, processing = _fixture(tmp_path)
-    rows = load_replay_rows(archive, processing, since_ts=0)
-    assert rows and all(row.chat_id == 'grp@g.us' for row in rows)
-
-
 async def test_native_tool_uses_installed_scope_without_acquiring_or_closing(case):  # noqa: F811
     from yeoman_gateway.agent.tools.history_read import HistoryReadTool
     service, q, sources, db = case
@@ -322,19 +280,6 @@ def test_frozen_export_is_readonly_and_closes_its_own_connection(case, tmp_path)
         context=context(), chat_ids=('g@g.us',), after_ms=0, limit=10, aggregate=False)
     assert result['status'] == 'frozen/non-live' and result['messages'][0]['text'] == 'Synthetic A'
     assert target.read_bytes() == before and not q.snapshot._closed
-
-
-def test_raw_seed_cli_defaults_refuse_and_isolated_dry_run_creates_nothing(tmp_path):
-    from typer.testing import CliRunner
-    from yeoman_gateway.cli.commands import app
-    runner = CliRunner()
-    assert runner.invoke(app, ['raw', 'seed']).exit_code != 0
-    root = tmp_path / 'new-isolated-destination'
-    args = ['raw', 'seed', '--processing-db', str(tmp_path / 'processing.db'), '--reply-context-db', str(tmp_path / 'reply.db'),
-            '--inbound-dir', str(tmp_path / 'inbound'), '--knowledge-db', str(tmp_path / 'knowledge.db'), '--destination', str(root), '--dry-run']
-    result = runner.invoke(app, args)
-    assert result.exit_code == 0, result.output
-    assert not root.exists() and not list(tmp_path.glob('*-spool'))
 
 
 @pytest.mark.parametrize('channel,chat,principal,owner,allowed', [

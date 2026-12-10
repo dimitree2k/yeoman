@@ -18,7 +18,6 @@ from yeoman_gateway.policy.schema import (
     ParticipationPolicy,
     ParticipationPolicyOverride,
     PolicyConfig,
-    TrendsPolicy,
 )
 
 
@@ -144,7 +143,6 @@ class EffectivePolicy:
     decisions: bool = False
     reception_metrics: bool = False
     reception_tuning: bool = False
-    trends: TrendsPolicy = field(default_factory=TrendsPolicy)
 
 
 #: Per-chat participation settings and the layer each value came from.
@@ -316,7 +314,6 @@ class _CompiledPolicy:
     decisions: bool = False
     reception_metrics: bool = False
     reception_tuning: bool = False
-    trends: TrendsPolicy = field(default_factory=TrendsPolicy)
 
 
 class PolicyEngine:
@@ -440,7 +437,6 @@ class PolicyEngine:
             participation=ParticipationPolicy.model_validate(
                 resolved.participation.model_dump()
             ),
-            trends=TrendsPolicy.model_validate(resolved.trends.model_dump()),
         )
 
     def resolve_compiled_policy(self, channel: str, chat_id: str) -> _CompiledPolicy:
@@ -670,7 +666,6 @@ class PolicyEngine:
             participation=ParticipationPolicy.model_validate(
                 resolved.participation.model_dump()
             ),
-            trends=resolved.trends,
         )
 
     def resolve_participation(self, channel: str, chat_id: str) -> ParticipationPolicy:

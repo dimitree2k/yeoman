@@ -31,17 +31,6 @@ from yeoman_gateway.knowledge.models import (
 SCHEMA_VERSION: Final[int] = 2
 TOOL_VERSION: Final[str] = "knowledge/2.0.0"
 
-#: Reasons for quarantined legacy rows.  Never contains row content.
-QUARANTINE_REASONS: Final[tuple[str, ...]] = (
-    "profile-without-source",
-    "legacy-node-without-fact-shell",
-    "unknown-audience",
-    "unproven-role",
-    "unproven-identifier-link",
-    "schema-unknown",
-    "revoked-source",
-)
-
 META_KEYS: Final[dict[str, str]] = {
     "schema_version": str(SCHEMA_VERSION),
     "identity_revision": "0",
@@ -1186,13 +1175,3 @@ class KnowledgeStore:
             if name in present:
                 out[name] = int(self.scalar(f"SELECT COUNT(*) FROM {name}") or 0)
         return out
-
-
-def open_readonly(db_path: Path | str) -> sqlite3.Connection:
-    """Open a snapshot read-only for migration inspection.  Never writes."""
-    path = Path(db_path).expanduser()
-    uri = f"file:{path}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    return conn

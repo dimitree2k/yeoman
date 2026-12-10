@@ -14,7 +14,7 @@ from typing import Any
 
 from yeoman_gateway.agent.untrusted import neutralize_markers
 from yeoman_gateway.reception.labeler import strip_identifiers
-from yeoman_gateway.trends.scorer import _json_object
+from yeoman_gateway.response_json import extract_json
 
 from .prompt import MAX_LINE_CHARS
 
@@ -46,7 +46,7 @@ def parse_summary_lines(
     outsider_names: Iterable[str] = (),
 ) -> ParsedSummary:
     """Validate one answer; unknown refs and non-member names drop that line only."""
-    payload = _json_object(str(raw or ""))
+    payload = extract_json(str(raw or ""))
     if not isinstance(payload, Mapping) or not isinstance(payload.get("lines"), list):
         raise SummaryParseError("schema_mismatch")
     members = {" ".join(str(name or "").split()).casefold() for name in member_names}

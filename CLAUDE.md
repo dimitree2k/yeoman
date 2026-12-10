@@ -1,6 +1,6 @@
 # yeoman — Source Code
 
-Lightweight, policy-first personal AI assistant runtime (~18k core lines).
+Lightweight, policy-first personal assistant runtime.
 Version: **1.0.0**
 
 
@@ -11,7 +11,7 @@ Version: **1.0.0**
 | Entry point / CLI | `packages/gateway/pyproject.toml` → `yeoman_gateway.__main__:main` |
 | Orchestrator pipeline | `yeoman_gateway/core/orchestrator.py` |
 | Policy engine | `yeoman_gateway/policy/engine.py` |
-| Person knowledge (public API) | `yeoman_gateway/knowledge/{api,models}.py` (people, statements, recall, migration) |
+| Person knowledge (public API) | `yeoman_gateway/knowledge/{api,models}.py` (people, statements, recall) |
 | Conversation history | `yeoman_gateway/history/` — Layer 1 raw archive → `history.db` projector (`live.py`, `incremental.py`), queries, owner attestations |
 | Person directory | `yeoman_gateway/people/` — owner-editable `people.db`, sync from history, `yeoman people …` |
 | Knowledge internals (private) | `yeoman_gateway/knowledge/_*.py` — statements, retrieval, capture, embeddings (`_embeddings.py`, `_embedding_index.py`), person identity reads — reachable only through `knowledge/api.py` |
@@ -113,10 +113,11 @@ cd ~/Documents/yeoman && yeoman deploy
 ## Architecture
 
 ```
-Channel → Bus (inbound) → 13-stage Middleware Pipeline → OrchestratorIntent[]
-  01 Normalize → 02 Dedup → 03 Archive → 04 Context → 05 Admin
-  → 06 Policy → 07 Idea Capture → 08 Access Control → 09 New Chat
-  → 10 No-Reply → 11 Security → 12 LLM Response → 13 Outbound
+Channel → Bus (inbound) → Middleware Pipeline → OrchestratorIntent[]
+  Normalize → Dedup → Contacts → Reply Context → Admin → Policy → Forward
+  → Implicit Address → Reply Budget → Speak-Up Approval (optional)
+  → Workflow Approval (optional) → Access Control → New Chat → No-Reply
+  → Input Security → Responder → Outbound
 Intent dispatch → Bus (outbound/reaction) → Channel → User
 ```
 
@@ -215,27 +216,9 @@ Auth state persisted in `~/.yeoman/whatsapp-auth/`.
 
 ## Conversation Context (WhatsApp)
 
-Two parallel context sources are injected into every prompt for WhatsApp messages:
-
-| Source | Trigger | Limit (config key) |
-|--------|---------|-------------------|
-| **Thread window** | explicit `reply_to_message_id` only | `reply_context_window_limit` (default 6) |
-| **Ambient window** | every message, always | `ambient_window_limit` (default 8) |
-
-**Ambient window** = last N messages before the current one, fetched from the inbound archive
-(`SqliteReplyArchiveAdapter` → `lookup_messages_before(current_message_id)`).
-Injected into `event.raw_metadata["ambient_context_window"]` by
-`orchestrator._build_ambient_window()` → `_resolve_reply_context()`.
-
-Rendered in `context._with_reply_context()`:
-- With reply → `[Reply Context]` block gains a `recent_messages:` sub-section
-- No reply, but ambient present → `[Recent Messages]` block (ambient only)
-
-Also fed into `memory.build_retrieved_context(query=…)` in `responder_llm.py` to enrich
-the semantic/FTS recall signal for vague one-liner messages.
-
-See `docs/ambient-context-window.md` for the full design (local only, gitignored).
-
+Reply context middleware reads recent messages and quoted-message context from the
+current History snapshot. `HistoryReplyArchiveAdapter` provides the archive lookups.
+The responder uses that scoped context when building the prompt.
 
 ## Deployment Rules
 

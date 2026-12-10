@@ -16,7 +16,6 @@ from yeoman_shared.utils.helpers import get_run_path
 def test_ipc_config_defaults() -> None:
     cfg = IpcConfig()
     assert cfg.gateway_socket_path == "~/.yeoman/run/gateway.sock"
-    assert cfg.overseer_socket_path == "~/.yeoman/run/overseer.sock"
     assert cfg.command_rate_limit == 10
 
 

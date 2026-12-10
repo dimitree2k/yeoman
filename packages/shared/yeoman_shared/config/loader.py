@@ -189,7 +189,7 @@ def _restore_path_default_provenance(config: Config, original: Any) -> None:
         (config.memory, memory, ("db_path",)),
         (config.memory.wal, memory.get("wal", {}), ("state_dir",)),
         (config.knowledge, knowledge, ("db_path", "legacy_contacts_paths", "legacy_memory_paths")),
-        (config.ipc, ipc, ("gateway_socket_path", "overseer_socket_path")),
+        (config.ipc, ipc, ("gateway_socket_path",)),
     ):
         for field in fields:
             if not isinstance(source, dict) or field not in source:
@@ -373,7 +373,7 @@ def _config_payload(config: Config) -> dict[str, Any]:
             data["knowledge"],
             ("db_path", "legacy_contacts_paths", "legacy_memory_paths"),
         ),
-        (config.ipc, data["ipc"], ("gateway_socket_path", "overseer_socket_path")),
+        (config.ipc, data["ipc"], ("gateway_socket_path",)),
     )
     for model, payload, fields in path_fields:
         for field in fields:

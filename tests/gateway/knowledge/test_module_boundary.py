@@ -23,14 +23,13 @@ import pytest
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[3] / "packages" / "gateway" / "yeoman_gateway"
 
-#: Modules only the knowledge package, the composition root and the migration CLI
+#: Modules only the knowledge package, the composition root and local operator commands
 #: may import.
 PRIVATE_MODULES = (
     "yeoman_gateway.knowledge._store",
     "yeoman_gateway.knowledge._person_identity",
     "yeoman_gateway.knowledge._statements",
     "yeoman_gateway.knowledge._retrieval",
-    "yeoman_gateway.knowledge._migration",
     "yeoman_gateway.knowledge.authority",
     "yeoman_gateway.knowledge._contacts.store",
     "yeoman_gateway.knowledge._memory.store",
@@ -42,10 +41,10 @@ PRIVATE_MODULES = (
 #:
 #: The storage adapters live inside the module as ``knowledge/_memory`` and
 #: ``knowledge/_contacts``; only the knowledge package itself, the composition root and
-#: the migration CLI may reach them.
+#: local operator commands may reach them.
 ALLOWED_IMPORTERS: dict[str, str] = {
     "knowledge": "the owning module",
-    "cli/knowledge_commands.py": "migration CLI (offline operator path)",
+    "cli/knowledge_commands.py": "Knowledge CLI (local operator path)",
     "cli/history_commands.py": "history CLI (offline owner-attestation path)",
 }
 #: The composition root may build the private adapters.

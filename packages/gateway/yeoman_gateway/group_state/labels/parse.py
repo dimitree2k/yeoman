@@ -12,7 +12,7 @@ from typing import Any
 
 from yeoman_gateway.agent.untrusted import neutralize_markers
 from yeoman_gateway.reception.labeler import strip_identifiers
-from yeoman_gateway.trends.scorer import _json_object
+from yeoman_gateway.response_json import extract_json
 
 from .prompt import (
     MAX_PLANS,
@@ -42,7 +42,7 @@ class ParsedLabels:
 
 def parse_labels(raw: str, label_input: LabelInput) -> ParsedLabels:
     """Validate one answer; raises :class:`LabelParseError` for an unusable object."""
-    payload = _json_object(str(raw or ""))
+    payload = extract_json(str(raw or ""))
     if not isinstance(payload, Mapping):
         raise LabelParseError("not_json_object")
     if any(key not in payload for key in ("topic", "mood", "open_questions", "plans")):

@@ -19,10 +19,6 @@ people_app = typer.Typer(help="Person directory")
 app.add_typer(people_app, name="people")
 
 
-class _DryRunRollbackError(Exception):
-    """Raised inside a transaction to discard a dry run."""
-
-
 def _print(data: Any, json_output: bool) -> None:
     if json_output:
         typer.echo(json.dumps(data, sort_keys=True))
@@ -172,56 +168,6 @@ def people_sync(
             with store.transaction("sync"):
                 report = sync_from_history(store, observed, _now_ms())
             _print({"report": report.as_dict(), "status": _status(conn)}, json_output)
-
-
-@people_app.command("import-knowledge")
-def people_import_knowledge(
-    dry_run: bool = typer.Option(False, "--dry-run", help="Report what the import would do"),
-    confirm: bool = typer.Option(False, "--confirm", help="Snapshot, then import for real"),
-    knowledge_db: Path | None = typer.Option(None, "--knowledge-db", help="Knowledge database to read"),
-    json_output: bool = typer.Option(False, "--json", help="Output JSON"),
-) -> None:
-    """One-time import of the curated Knowledge contacts (names, preferred names, notes)."""
-    from yeoman_gateway.knowledge.api import export_directory_seed
-    from yeoman_gateway.people.backup import snapshot_people_db
-    from yeoman_gateway.people.knowledge_import import import_knowledge_seed
-    from yeoman_gateway.people.schema import open_people_db, people_db_path
-    from yeoman_gateway.people.store import PeopleStore
-
-    if dry_run == confirm:
-        typer.echo("Pass exactly one of --dry-run or --confirm.", err=True)
-        raise typer.Exit(2)
-    if knowledge_db is None:
-        from yeoman_shared.config.loader import load_config
-
-        knowledge_db = load_config().knowledge.resolved_db_path
-    knowledge_db = knowledge_db.expanduser()
-    if not knowledge_db.is_file():
-        typer.echo("Knowledge database not found.", err=True)
-        raise typer.Exit(1)
-    seed = export_directory_seed(knowledge_db)
-    path = people_db_path()
-    if dry_run:
-        with tempfile.TemporaryDirectory(prefix="people-import-") as tmp:
-            copy = Path(tmp) / "people.db"
-            _copy_people_db(path, copy)
-            with closing(open_people_db(copy)) as conn:
-                store = PeopleStore(conn)
-                try:
-                    with store.transaction("import"):
-                        report = import_knowledge_seed(store, seed, _now_ms())
-                        raise _DryRunRollbackError
-                except _DryRunRollbackError:
-                    pass
-        _print({"dry_run": True, "report": report.as_dict()}, json_output)
-        return
-    path = people_db_path(create=True)
-    with closing(open_people_db(path)) as conn:
-        snapshot = snapshot_people_db(path, label="people-pre-import")
-        store = PeopleStore(conn)
-        with store.transaction("import"):
-            report = import_knowledge_seed(store, seed, _now_ms())
-    _print({"dry_run": False, "snapshot": snapshot is not None, "report": report.as_dict()}, json_output)
 
 
 @people_app.command("suggestions")

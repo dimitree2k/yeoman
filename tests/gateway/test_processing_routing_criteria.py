@@ -134,7 +134,6 @@ async def test_criterion_6_a_follow_up_during_generation_is_parked_not_a_new_tur
     class _ActorConfig:
         class Threads:
             max_generations_global = 1
-            max_generations_per_thread = 1
             pending_inputs_per_thread = 8
 
     actors = ThreadActorRegistry(store=store, config=_ActorConfig(), clock=lambda: T0)

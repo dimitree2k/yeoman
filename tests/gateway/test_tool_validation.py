@@ -323,7 +323,6 @@ def test_exec_isolation_defaults_and_camel_case_roundtrip() -> None:
     assert iso.batch_session_idle_seconds == 600
     assert iso.max_containers == 5
     assert iso.pressure_policy == "preempt_oldest_active"
-    assert cfg.agents.defaults.timing_logs_enabled is False
     assert cfg.memory.enabled is True
     assert cfg.memory.mode == "primary"
     assert cfg.memory.capture.enabled is True
@@ -336,11 +335,6 @@ def test_exec_isolation_defaults_and_camel_case_roundtrip() -> None:
     assert cfg.memory.capture.extract_route == "memory.capture.extract"
 
     data = {
-        "agents": {
-            "defaults": {
-                "timingLogsEnabled": True,
-            }
-        },
         "tools": {
             "exec": {
                 "allowHostExecution": True,
@@ -363,7 +357,6 @@ def test_exec_isolation_defaults_and_camel_case_roundtrip() -> None:
     assert loaded.tools.exec.isolation.enabled is True
     assert loaded.tools.exec.isolation.batch_session_idle_seconds == 123
     assert loaded.tools.exec.isolation.max_containers == 7
-    assert loaded.agents.defaults.timing_logs_enabled is True
     assert loaded.memory.capture.enabled is False
     assert loaded.memory.capture.min_confidence == 0.9
 
@@ -371,7 +364,6 @@ def test_exec_isolation_defaults_and_camel_case_roundtrip() -> None:
     assert dumped["tools"]["exec"]["allowHostExecution"] is True
     assert dumped["tools"]["exec"]["isolation"]["batchSessionIdleSeconds"] == 123
     assert dumped["tools"]["exec"]["isolation"]["maxContainers"] == 7
-    assert dumped["agents"]["defaults"]["timingLogsEnabled"] is True
     assert dumped["memory"]["capture"]["enabled"] is False
     assert dumped["memory"]["capture"]["minConfidence"] == 0.9
     assert dumped["models"]["routes"]["memory.embed"] == "memory_embed_fast"

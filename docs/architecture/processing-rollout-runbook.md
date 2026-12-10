@@ -37,7 +37,6 @@ Effective switches live in `config.json` (runtime tree):
 | `processing.ambient.minSecondsBetweenAnswers` | minimum distance between two ambient answers in one chat | `300` |
 | `processing.ambient.minMessagesSinceAnswer` | how much new chatter is required first | `6` |
 | `processing.ambient.judgeMinConfidence` | how sure the judge must be before answering at all | `0.75` |
-| `processing.extraction.timezone` | IANA zone for relative dates ("morgen") | `UTC` |
 
 The gateway log states the effective mode on every start:
 

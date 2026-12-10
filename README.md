@@ -614,7 +614,6 @@ the protocol version.
 | `yeoman people check [--json]` | Directory integrity findings, read-only |
 | `yeoman people knowledge-mapping [--json] [--knowledge-db PATH] [--people-db PATH] [--details PATH]` | Read-only Knowledge-to-directory mapping counts; exit 1 for unmapped or ambiguous ids |
 | **Knowledge** (admin) | |
-| `yeoman knowledge migration inspect\|build\|verify` | Offline legacy snapshot inventory, build and verification |
 | `yeoman knowledge capture status` | Statement-promotion counters: job states, refusal reasons, oldest queued wait |
 | **Config** | |
 | `yeoman config migrate-to-env` | Move secrets from config.json to .env |
@@ -659,19 +658,17 @@ retry the command or use isolated copies.
 | `ambient.minSecondsBetweenAnswers` / `minMessagesSinceAnswer` | `300` / `6` | the brake: both must be met before the judge is asked |
 | `ambient.judgeRoute` / `judgeMinConfidence` / `judgeTimeoutSeconds` | `""` / `0.75` / `12` | the one small verdict call; a hesitant yes stays silence |
 | `threads.followupWindowSeconds` | `600` | automatic continuation window, owner-set in config |
-| `extraction.timezone` | `UTC` | IANA zone for resolving relative dates in extracted facts |
 | `dbPath` | `data/processing/processing.db` | journal, threads, effects, receipts, probes |
 | `budgets.chatHardUnits` / `chatHardWindowSeconds` | `6` / `60` | hard per-chat send budget (sliding) |
 | `budgets.threadSoftUnits` / `threadSoftWindowSeconds` | `2` / `10` | soft per-thread limit |
 | `budgets.threadSoftEnforce` | `false` | enforce the soft limit as a refusal (needs the re-queue worker) |
 | `budgets.outboxWaitingPerChat` | `20` | waiting-outbox cap; overflow blocks visibly |
-| `extraction.idleSeconds` / `maxDelaySeconds` | `60` / `300` | when a turn counts as settled |
 | `reconciliation.backoffSeconds` | `[5,15,45,120,300,600]` | probe schedule for `unknown` effects |
 | `reconciliation.maxProbes` / `deadlineSeconds` | `6` / `600` | escalation to `unknown_nonrepeatable` |
 | `reconciliation.claimLeaseSeconds` | `30` | a crashed claim recovers as `unknown` after this |
 | `reconciliation.providerLookupEnabled` | `false` | provider lookups stay off (no proven contract) |
 | `reconciliation.clientMessageId` | `false` | echo a client message id (off until the bridge proves idempotency) |
-| `retention.journalPayloadDays` / `lineageMetadataDays` / `unresolvedDays` / `sharedFactDays` | `7` / `30` / `90` / `90` | windows applied by the hourly retention sweep |
+| `retention.journalPayloadDays` / `lineageMetadataDays` / `unresolvedDays` | `7` / `30` / `90` | windows applied by the hourly retention sweep |
 
 ### `memory.shared.*` — shared facts
 

@@ -1262,23 +1262,6 @@ class SpeakupLog:
         revision = max((int(row["revision"]) for row in rows), default=considered)
         return material, revision
 
-    def trend_posts_since(self, channel: str, chat_id: str, since_ms: int) -> int:
-        """Comments sent for opportunities that carried an offered trend card.
-
-        Conservative for the daily trend cap: a sent comment on a mixed opportunity
-        counts even when it answered a chat message instead of posting the card.
-        """
-        with self._lock:
-            row = self._conn.execute(
-                """
-                SELECT COUNT(*) AS posts FROM opportunity_dispositions
-                WHERE channel = ? AND chat_id = ? AND disposition = 'comment_sent'
-                  AND created_at_ms >= ? AND source_ids_json LIKE '%"trend:%'
-                """,
-                (str(channel), str(chat_id), int(since_ms)),
-            ).fetchone()
-        return int(row["posts"] if row is not None else 0)
-
     def mark_material_considered_sync(
         self,
         *,
@@ -2392,35 +2375,6 @@ class SpeakupLog:
         )
         return entry_id
 
-    async def record_sent(
-        self,
-        *,
-        proposal_id: str,
-        channel: str,
-        chat_id: str,
-        action_type: str,
-        profile: str,
-        message: str,
-        trigger: str,
-        context_snapshot: dict[str, object],
-        now: float | None = None,
-    ) -> None:
-        ts = float(now if now is not None else time.time())
-        self._insert(
-            entry_id=proposal_id,
-            created_at=ts,
-            committed_at=ts,
-            channel=channel,
-            chat_id=chat_id,
-            action_type=action_type,
-            profile=profile,
-            message=message,
-            status="sent",
-            trigger=trigger,
-            context_snapshot=context_snapshot,
-            replace=True,
-        )
-
     async def mark_sent(self, proposal_id: str, *, now: float | None = None) -> None:
         ts = float(now if now is not None else time.time())
         with self._lock:
@@ -2600,13 +2554,11 @@ class SpeakupLog:
         status: str,
         trigger: str,
         context_snapshot: dict[str, object],
-        replace: bool = False,
     ) -> None:
-        sql = "INSERT OR REPLACE" if replace else "INSERT"
         with self._lock:
             self._conn.execute(
-                f"""
-                {sql} INTO speakups (
+                """
+                INSERT INTO speakups (
                     id, created_at, committed_at, channel, chat_id, action_type,
                     profile, message, status, trigger, context_snapshot_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

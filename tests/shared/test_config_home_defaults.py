@@ -43,11 +43,6 @@ PATH_DEFAULTS: list[tuple[dict, Callable[[Config], Path], str]] = [
         "run/gateway.sock",
     ),
     (
-        {"ipc": {"overseer_socket_path": "~/.yeoman/run/overseer.sock"}},
-        lambda config: config.ipc.resolved_overseer_socket_path,
-        "run/overseer.sock",
-    ),
-    (
         {"memory": {"db_path": "~/.yeoman/data/memory/memory.db"}},
         lambda config: config.memory.resolved_db_path,
         "data/memory/memory.db",
@@ -126,7 +121,6 @@ def test_save_omits_unset_defaults_and_keeps_explicit_paths(monkeypatch, tmp_pat
     assert "outgoingDir" not in saved["channels"]["whatsapp"]["media"]
     assert "workspace" not in saved["agents"]["defaults"]
     assert "gatewaySocketPath" not in saved["ipc"]
-    assert "overseerSocketPath" not in saved["ipc"]
     assert "dbPath" not in saved["memory"]
     assert "dbPath" not in saved["knowledge"]
     assert "legacyContactsPaths" not in saved["knowledge"]
