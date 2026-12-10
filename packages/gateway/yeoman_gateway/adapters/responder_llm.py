@@ -3557,6 +3557,20 @@ class LLMResponder(ResponderPort):
             )
             final_content = None
 
+        if (
+            final_content is not None
+            and str(metadata.get("media_kind") or "").strip().lower() == "sticker"
+            and final_content.strip() == PARTICIPATION_SKIP_TOKEN
+        ):
+            # A sticker is a reaction; the prompt lets the model stay silent when nothing
+            # fits, and that choice must not reach the chat as a literal token.
+            logger.info(
+                "reply_withheld_sticker chat={} message_id={}",
+                chat_id,
+                metadata.get("message_id"),
+            )
+            final_content = None
+
         if final_content is None:
             if not _user_message_already_added:
                 session.add_message("user", content, **self._session_user_metadata(sender_id, metadata))
