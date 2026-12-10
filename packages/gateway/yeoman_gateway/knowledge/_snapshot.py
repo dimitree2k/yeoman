@@ -47,15 +47,6 @@ __all__ = [
 SNAPSHOT_MANIFEST_VERSION: Final[int] = 1
 
 #: Tables whose rows a restore must preserve for the rehearsal to mean anything.
-_REHEARSAL_TABLES: Final[tuple[str, ...]] = (
-    "contacts",
-    "contact_aliases",
-    "knowledge_identifier_bindings",
-    "knowledge_statements",
-    "knowledge_statement_people",
-    "knowledge_statement_sources",
-    "knowledge_person_attributes",
-)
 
 
 class SnapshotError(Exception):

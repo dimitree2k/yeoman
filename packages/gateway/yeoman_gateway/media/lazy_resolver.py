@@ -33,31 +33,6 @@ class LazyMediaResolver:
         self.processor = processor
         self.max_prompt_chars = max(200, int(max_prompt_chars))
 
-    def resolve_cached(
-        self,
-        *,
-        channel: str,
-        chat_id: str,
-        content: str,
-        metadata: dict[str, Any] | None,
-    ) -> dict[str, Any] | None:
-        """Resolve only already-cached extraction content.
-
-        This synchronous path is used by tests and as a fast path before any
-        paid extraction/OCR call.
-        """
-        item = self._resolve_item(channel=channel, chat_id=chat_id, content=content, metadata=metadata)
-        if item is None:
-            return None
-        mode = self._mode_for_item(item)
-        if mode == "pdf_text" and not self._can_inspect_pdf(item, content, metadata):
-            return None
-        cache_mode = "pdf_text:page:1" if mode == "pdf_text" else mode
-        extraction = self.cache.get_extraction(item.id, cache_mode)
-        if extraction is None:
-            return None
-        return self._block_for_item(item, mode=mode, content=extraction.content)
-
     async def resolve(
         self,
         *,

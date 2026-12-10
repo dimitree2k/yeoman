@@ -1350,10 +1350,6 @@ class LLMResponder(ResponderPort):
 
         return ManagedOutboundDispatcher(router=router, bus=self.bus)
 
-    def set_effect_router(self, router: object | None) -> None:
-        """Attach (or detach) the new-mode effect router for tool producers."""
-        self._effect_router = router
-
     def _voice_send_governance_error(self, request: VoiceSendRequest) -> str | None:
         """Enforce projected current-roster membership and the rolling daily quota."""
         from yeoman_gateway.history.ids import classify
@@ -2042,12 +2038,6 @@ class LLMResponder(ResponderPort):
         """Return the model string for a named profile, or None if unresolvable."""
         profile = self._profile_for_name(profile_name)
         return str(getattr(profile, "model", "") or "").strip() or None
-
-    def _reasoning_for_profile(self, profile_name: str | None) -> dict[str, object] | None:
-        """Return the reasoning config for a named profile, or None."""
-        profile = self._profile_for_name(profile_name)
-        reasoning = getattr(profile, "reasoning", None)
-        return reasoning if isinstance(reasoning, dict) else None
 
     def _provider_for_profile(self, profile: object | None) -> LLMProvider | None:
         if self._routed_provider_factory is None or profile is None:

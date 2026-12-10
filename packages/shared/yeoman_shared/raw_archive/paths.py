@@ -48,11 +48,6 @@ def _lexical_protected_roots() -> tuple[Path, ...]:
     return tuple(sorted({_normalize(base / name) for base in bases for name in PROTECTED_DIR_NAMES}))
 
 
-def protected_roots() -> tuple[Path, ...]:
-    """Resolved protected roots for the current home and the default runtime home."""
-    return tuple(sorted({_resolve(root) for root in _lexical_protected_roots()}))
-
-
 def is_protected(path: str | Path) -> bool:
     """True when *path* is a protected root or lies inside one."""
     targets = (_normalize(path), _resolve(path))

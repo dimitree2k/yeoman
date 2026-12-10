@@ -41,7 +41,6 @@ from yeoman_gateway.knowledge.models import (
     TrustedAdminContext,
     TrustedCaptureContext,
     ValidationError,
-    validate_name,
 )
 
 #: Visibility scopes of the reused shared-fact shell.
@@ -52,9 +51,6 @@ VISIBILITY_AUTHOR_ONLY = "author_only"
 #: Attribute keys a person holds exactly one current value of.  A newer positive value
 #: ends the period of an older one in the same chat and visibility scope.
 SINGLE_VALUED_ATTRIBUTE_KEYS: Final[frozenset[str]] = frozenset({"residence"})
-
-_AUTHOR_ONLY_BASES = frozenset({"owner_private_note", "owner_only", "author_only"})
-_UNKNOWN_AUDIENCE_BASES = frozenset({"unknown", "unproven", "denied_unknown_basis"})
 
 
 def now_ms() -> int:
@@ -278,29 +274,6 @@ class StatementEngine:
                 )
             verified.append(source)
         return tuple(verified)
-
-    def effective_read_principals(self, statement_id: str) -> tuple[frozenset[str], str]:
-        """Who may read this statement on the shared-fact shell, and its visibility.
-
-        Only ``author_only`` adds its author; every other scope relies on explicit
-        audience rows, which are never derived from person roles.
-        """
-        row = self._store.query_one(
-            "SELECT visibility_scope, author_principal FROM knowledge_statements"
-            " WHERE statement_id = ?",
-            (str(statement_id),),
-        )
-        if row is None:
-            return frozenset(), "author_only"
-        visibility = str(row["visibility_scope"])
-        if visibility == "author_only":
-            return frozenset({str(row["author_principal"])}), visibility
-        rows = self._store.query(
-            "SELECT principal_id FROM knowledge_statement_principals"
-            " WHERE statement_id = ? AND role = 'audience'",
-            (str(statement_id),),
-        )
-        return frozenset(str(item["principal_id"]) for item in rows), visibility
 
     def _resolve_audience(
         self, sources: tuple[SourceRef, ...], context: TrustedCaptureContext
@@ -1715,13 +1688,6 @@ class StatementEngine:
         return len(rows)
 
 
-def token_re():
-    """Token pattern shared with the scoped legacy recall."""
-    import re
-
-    return re.compile(r"[0-9A-Za-z_]{2,}")
-
-
 def _scope_key(source: SourceRef) -> str:
     return f"channel:{source.channel}:chat:{source.chat_id}"
 
@@ -1946,7 +1912,3 @@ def _decode_cursor(cursor: str, params: list[Any]) -> int:
     if not str(cursor).startswith(hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]):
         raise ValidationError("cursor does not belong to this filter")
     return parsed
-
-
-def validate_unresolved_mentions(mentions: Iterable[str]) -> tuple[str, ...]:
-    return tuple(validate_name(item, "unresolved mention") for item in mentions)

@@ -56,7 +56,6 @@ CAREFUL_MIN_CONFIDENCE = 0.75
 TONES = ("sassy", "playful", "warm", "careful")
 #: The same ordering the label-agreement report uses: strongest response, then confidence.
 _RESPONDS_RANK = {"yes": 2, "unclear": 1, "no": 0}
-_NEGATIVE = frozenset({"annoyed", "hostile"})
 
 
 @dataclass(frozen=True, slots=True)

@@ -87,14 +87,6 @@ class PolicyCommandRegistry:
     def get_spec(self, subcommand: str) -> PolicyCommandSpec | None:
         return self._specs.get(self.normalize_subcommand(subcommand))
 
-    def is_mutating(self, subcommand: str) -> bool:
-        spec = self.get_spec(subcommand)
-        return bool(spec and spec.mutating)
-
-    def is_risky(self, subcommand: str) -> bool:
-        spec = self.get_spec(subcommand)
-        return bool(spec and spec.risky)
-
     def split_options(
         self,
         argv: tuple[str, ...],

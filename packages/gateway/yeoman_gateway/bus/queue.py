@@ -39,12 +39,6 @@ class MessageBus:
         self.reaction: asyncio.Queue[ReactionMessage] = asyncio.Queue(
             maxsize=max(0, reaction_maxsize)
         )
-        self._outbound_subscribers: dict[
-            str, list[Callable[[OutboundMessage], Awaitable[None]]]
-        ] = {}
-        self._reaction_subscribers: dict[
-            str, list[Callable[[ReactionMessage], Awaitable[None]]]
-        ] = {}
         self._event_queue: asyncio.Queue[GatewayEvent] = asyncio.Queue(
             maxsize=max(0, event_maxsize)
         )
@@ -210,22 +204,6 @@ class MessageBus:
         """Consume the next reaction message (blocks until available)."""
         return await self.reaction.get()
 
-    def subscribe_reaction(
-        self, channel: str, callback: Callable[[ReactionMessage], Awaitable[None]]
-    ) -> None:
-        """Subscribe to reaction messages for a specific channel."""
-        if channel not in self._reaction_subscribers:
-            self._reaction_subscribers[channel] = []
-        self._reaction_subscribers[channel].append(callback)
-
-    def subscribe_outbound(
-        self, channel: str, callback: Callable[[OutboundMessage], Awaitable[None]]
-    ) -> None:
-        """Subscribe to outbound messages for a specific channel."""
-        if channel not in self._outbound_subscribers:
-            self._outbound_subscribers[channel] = []
-        self._outbound_subscribers[channel].append(callback)
-
     def subscribe_event(
         self, event_type: str, handler: Callable[[GatewayEvent], Awaitable[None]]
     ) -> None:
@@ -261,39 +239,6 @@ class MessageBus:
                     continue
             if not dispatched:
                 await asyncio.sleep(0.05)
-
-    async def dispatch_outbound(self) -> None:
-        """
-        Dispatch outbound messages to subscribed channels.
-        Run this as a background task.
-        """
-        self._running = True
-        while self._running:
-            try:
-                msg = await asyncio.wait_for(self.outbound.get(), timeout=1.0)
-                subscribers = self._outbound_subscribers.get(msg.channel, [])
-                for callback in subscribers:
-                    try:
-                        await callback(msg)
-                    except Exception as e:
-                        logger.error(f"Error dispatching to {msg.channel}: {e}")
-            except asyncio.TimeoutError:
-                continue
-
-    async def dispatch_reactions(self) -> None:
-        """Dispatch reaction messages to subscribed channels."""
-        self._running = True
-        while self._running:
-            try:
-                msg = await asyncio.wait_for(self.reaction.get(), timeout=1.0)
-                subscribers = self._reaction_subscribers.get(msg.channel, [])
-                for callback in subscribers:
-                    try:
-                        await callback(msg)
-                    except Exception as e:
-                        logger.error(f"Error dispatching reaction to {msg.channel}: {e}")
-            except asyncio.TimeoutError:
-                continue
 
     def stop(self) -> None:
         """Stop the dispatcher loop."""

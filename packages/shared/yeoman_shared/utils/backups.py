@@ -54,11 +54,6 @@ def category_dir(base: Path, category: str) -> Path:
     return base / BACKUP_DIR_NAME / category
 
 
-def backups_dir(base: Path, category: str) -> Path:
-    """Return and create ``<base>/backups/<category>`` with owner-only mode."""
-    return _ensure_dir(category_dir(base, category))
-
-
 def backup_file(
     path: Path,
     *,

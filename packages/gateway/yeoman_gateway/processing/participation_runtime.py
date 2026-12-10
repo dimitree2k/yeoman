@@ -74,7 +74,6 @@ COUNTERS: tuple[str, ...] = (
 
 _ACTIONS: tuple[str, ...] = ("silence", "react", "comment", "meme", "sticker")
 _INTENTS: frozenset[str] = frozenset(("direct", "continue", "initiate"))
-_LIMIT_KINDS: frozenset[str] = frozenset(("rolling", "calendar_day"))
 _MISSING = object()
 _LedgerLimit: TypeAlias = tuple[str, int, int] | tuple[str, int, int, str]
 

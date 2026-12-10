@@ -75,16 +75,6 @@ def get_var_path() -> Path:
     return ensure_dir(get_data_path() / "var")
 
 
-def get_secrets_path() -> Path:
-    """Get the secrets directory (~/.yeoman/secrets), chmod 0700."""
-    path = ensure_dir(get_data_path() / "secrets")
-    try:
-        path.chmod(0o700)
-    except OSError:
-        pass
-    return path
-
-
 def get_operational_data_path() -> Path:
     """Get the long-lived operational data directory (~/.yeoman/data)."""
     return ensure_dir(get_data_path() / "data")
@@ -159,38 +149,9 @@ def get_sessions_path(*, create: bool = True) -> Path:
     return get_yeoman_home() / "data" / "inbound"
 
 
-def get_memory_path(workspace: Path | None = None) -> Path:
-    """Get the memory directory.
-
-    When a workspace is provided, the memory sub-directory lives inside it
-    (for WAL session state). Otherwise returns the operational data memory dir.
-    """
-    if workspace is not None:
-        return ensure_dir(workspace / "memory")
-    return ensure_dir(get_operational_data_path() / "memory")
-
-
-def get_skills_path(workspace: Path | None = None) -> Path:
-    """Get the skills directory within the workspace."""
-    ws = workspace or get_workspace_path()
-    return ensure_dir(ws / "skills")
-
-
-def today_date() -> str:
-    """Get today's date in YYYY-MM-DD format."""
-    return datetime.now().strftime("%Y-%m-%d")
-
-
 def timestamp() -> str:
     """Get current timestamp in ISO format."""
     return datetime.now().isoformat()
-
-
-def truncate_string(s: str, max_len: int = 100, suffix: str = "...") -> str:
-    """Truncate a string to max length, adding suffix if truncated."""
-    if len(s) <= max_len:
-        return s
-    return s[: max_len - len(suffix)] + suffix
 
 
 def safe_filename(name: str) -> str:
@@ -199,18 +160,3 @@ def safe_filename(name: str) -> str:
     for char in unsafe:
         name = name.replace(char, "_")
     return name.strip()
-
-
-def parse_session_key(key: str) -> tuple[str, str]:
-    """Parse a session key into channel and chat_id.
-
-    Args:
-        key: Session key in format "channel:chat_id"
-
-    Returns:
-        Tuple of (channel, chat_id)
-    """
-    parts = key.split(":", 1)
-    if len(parts) != 2:
-        raise ValueError(f"Invalid session key: {key}")
-    return parts[0], parts[1]

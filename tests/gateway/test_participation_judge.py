@@ -584,34 +584,6 @@ async def test_hostile_chat_text_is_data_not_instructions() -> None:
     assert "+15550000000" in user_content  # it is quoted as data, not executed
 
 
-# -- legacy adapter --------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_ambient_adapter_maps_the_same_decision_and_fails_closed() -> None:
-    from yeoman_gateway.processing.participation import AmbientJudgeAdapter
-
-    comment_judge = ParticipationJudge(client=_Client(_payload(
-        action="comment", intent="initiate", purpose="answer briefly"
-    )), allowed_emojis=(EMOJI,))
-    verdict = await AmbientJudgeAdapter(judge=comment_judge).decide("a question")
-    assert verdict.action == "answer"
-    assert verdict.needs_turn is True
-
-    react_judge = ParticipationJudge(client=_Client(_payload(
-        action="react", intent="initiate", emoji=EMOJI, target_message_id="ambient"
-    )), allowed_emojis=(EMOJI,))
-    verdict = await AmbientJudgeAdapter(judge=react_judge).decide("a joke")
-    assert verdict.action == "react"
-    assert verdict.emoji == EMOJI
-
-    failing = ParticipationJudge(
-        client=_Client(RuntimeError("down")), allowed_emojis=(EMOJI,)
-    )
-    verdict = await AmbientJudgeAdapter(judge=failing).decide("a question")
-    assert verdict.action == "silence"
-
-
 @pytest.mark.asyncio
 async def test_silence_mislabelled_as_continuation_is_still_silence() -> None:
     """A silent verdict with a stray intent label changes nothing and is accepted."""

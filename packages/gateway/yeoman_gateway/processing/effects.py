@@ -109,12 +109,6 @@ class EffectGateway:
     def wired(self) -> bool:
         return self._authorizer is not None and self._executor is not None
 
-    def set_authorizer(self, authorizer: EffectAuthorizer | None) -> None:
-        self._authorizer = authorizer
-
-    def set_executor(self, executor: EffectExecutor | None) -> None:
-        self._executor = executor
-
     def set_direct_senders(self, outbound: Any, reaction: Any) -> None:
         """Give the executor a channel transport adapter that can confirm a real send."""
         setter = getattr(self._executor, "set_direct_senders", None)

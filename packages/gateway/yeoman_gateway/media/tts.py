@@ -346,8 +346,6 @@ class ElevenLabsTTSProvider:
         return bytes(response.content or b""), None
 
 
-_OPENROUTER_AUDIO_FORMATS = {"wav", "mp3", "flac", "opus", "pcm16"}
-
 # OpenAI only supports pcm16 when stream=true (all other formats require non-streaming,
 # but OpenRouter requires streaming for audio output).  We always request pcm16 and
 # convert to OGG/Opus ourselves so WhatsApp can play it as a voice note.

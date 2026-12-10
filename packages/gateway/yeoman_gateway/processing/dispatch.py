@@ -158,18 +158,6 @@ class BusEffectExecutor:
         self._direct_sender = outbound
         self._direct_reaction_sender = reaction
 
-    def set_participation_pre_dispatch(
-        self, checker: Callable[[EffectEnvelope], tuple[bool, str]] | None
-    ) -> None:
-        """Install the synchronous participation check immediately before transport."""
-        self._participation_pre_dispatch = checker
-
-    def set_pause_pre_dispatch(
-        self, checker: Callable[[EffectEnvelope], tuple[bool, str]] | None
-    ) -> None:
-        """Install the owner global-pause check that runs for every effect origin."""
-        self._pause_pre_dispatch = checker
-
     async def _deliver(self, message: OutboundMessage) -> "TransportReceipt | None":
         """Hand one message to the transport; return the provider receipt if it reported one.
 

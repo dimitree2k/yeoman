@@ -285,13 +285,6 @@ class ElevenLabsProviderConfig(ProviderConfig):
     model_id: str | None = Field(default=None, alias="modelId")
 
 
-def _get_provider_names() -> list[str]:
-    """Get provider names from registry."""
-    from yeoman_gateway.providers.registry import PROVIDERS
-
-    return [spec.name for spec in PROVIDERS]
-
-
 class ProvidersConfig(BaseModel):
     """Configuration for provider credentials."""
 
@@ -628,22 +621,6 @@ class IpcConfig(BaseModel):
         from yeoman_shared.utils.helpers import resolve_config_path
 
         return resolve_config_path(self, "overseer_socket_path")
-
-
-class WebhookSourceConfig(BaseModel):
-    """Configuration for a single webhook source."""
-
-    secret_env: str  # env var name holding HMAC secret
-    deliver_to: dict[str, str]  # {"channel": "whatsapp", "chat_id": "..."}
-    allowed_events: list[str] | None = None  # None = allow all, [] = block all
-    rate_limit: int = 30  # requests per minute
-
-
-class WebhooksConfig(BaseModel):
-    """Webhook ingestion configuration."""
-
-    enabled: bool = False
-    sources: dict[str, WebhookSourceConfig] = Field(default_factory=dict)
 
 
 class BusConfig(BaseModel):
@@ -1401,7 +1378,6 @@ class Config(BaseSettings):
     knowledge: KnowledgeConfig = Field(default_factory=KnowledgeConfig)
     bus: BusConfig = Field(default_factory=BusConfig)
     ipc: IpcConfig = Field(default_factory=IpcConfig)
-    webhooks: WebhooksConfig = Field(default_factory=WebhooksConfig)
     consciousness: ConsciousnessConfig = Field(default_factory=ConsciousnessConfig)
     trends: TrendsConfig = Field(default_factory=TrendsConfig)
     processing: ProcessingConfig = Field(default_factory=ProcessingConfig)
@@ -1461,33 +1437,4 @@ class Config(BaseSettings):
             p = getattr(self.providers, spec.name, None)
             if p and _has_api_key(p, spec):
                 return p
-        return None
-
-    def get_api_key(self, model: str | None = None) -> str | None:
-        """Get API key for the given model. Falls back to first available key.
-        Checks config first, then env vars from ProviderSpec.env_key."""
-        import os
-
-        from yeoman_gateway.providers.registry import PROVIDERS
-
-        # Check if provider in config has a key
-        p = self.get_provider(model)
-        if p and p.api_key:
-            return p.api_key
-
-        # Fallback to env vars (check in registry order)
-        model_lower = (model or self.agents.defaults.model).lower()
-
-        for spec in PROVIDERS:
-            if any(kw in model_lower for kw in spec.keywords):
-                env_key = os.environ.get(spec.env_key)
-                if env_key:
-                    return env_key
-
-        # Fallback: any available key from env (gateways first)
-        for spec in PROVIDERS:
-            env_key = os.environ.get(spec.env_key)
-            if env_key:
-                return env_key
-
         return None

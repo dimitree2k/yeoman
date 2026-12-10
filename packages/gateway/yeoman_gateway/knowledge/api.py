@@ -48,7 +48,7 @@ from yeoman_gateway.knowledge._migration import (
     reconstruct_legacy_statements,
 )
 from yeoman_gateway.knowledge._retrieval import RetrievalEngine
-from yeoman_gateway.knowledge._statements import StatementEngine, token_re
+from yeoman_gateway.knowledge._statements import StatementEngine
 from yeoman_gateway.knowledge._store import KnowledgeStore
 from yeoman_gateway.knowledge.authority import (
     PolicyAuthority,
@@ -380,12 +380,6 @@ class _RecordingSourceAuthority:
 
             return EvidenceAudience.author_only(snapshot_id="owner_note")
         return None
-
-
-def _iso_from_ms(ms: int) -> str:
-    from datetime import UTC, datetime
-
-    return datetime.fromtimestamp(int(ms) / 1000.0, tz=UTC).isoformat(timespec="seconds")
 
 
 #: Forward cursor of statement promotion, kept in the knowledge store's meta table.
@@ -1107,13 +1101,6 @@ class KnowledgeService:
         self._policy.require_admin(context)
         return self._statements.job_state(job_id)
 
-    def set_capture_job_state(
-        self, job_id: str, state: str, *, context: TrustedAdminContext, reason: str = ""
-    ) -> CaptureJobReceipt:
-        self._policy.require_admin(context)
-        with self._store.transaction():
-            return self._statements.set_job_state(job_id, state, reason=reason)
-
     def due_capture_jobs(
         self, *, now_ms: int | None = None, limit: int = 20
     ) -> tuple[CaptureJobReceipt, ...]:
@@ -1122,8 +1109,7 @@ class KnowledgeService:
 
     # The remaining job calls are internal worker reads and writes.  They deliberately
     # skip the admin context: the worker is not an administrative actor, and none of them
-    # returns statement content.  ``set_capture_job_state`` above stays the audited admin
-    # path for manual intervention.
+    # returns statement content.
 
     def capture_job_record(self, job_id: str) -> CaptureJobRecord:
         """Internal worker read: one job with its resolvable sources."""
@@ -1588,12 +1574,6 @@ class KnowledgeService:
             input_hash=input_hash, now_ms=moment, due_ms=due_ms,
         )
 
-    def due_person_note_jobs(
-        self, *, max_attempts: int, now_ms: int | None = None, limit: int = 8
-    ) -> tuple[PersonNoteJob, ...]:
-        moment = self._now() if now_ms is None else int(now_ms)
-        return self._person_notes.due(now_ms=moment, max_attempts=max_attempts, limit=limit)
-
     def claim_person_note_job(
         self, job_id: str, *, max_attempts: int, now_ms: int | None = None
     ) -> PersonNoteJob | None:
@@ -1620,11 +1600,6 @@ class KnowledgeService:
 
     def person_note_job(self, job_id: str) -> PersonNoteJob | None:
         return self._person_notes.job(job_id)
-
-    def person_note_jobs(
-        self, *, channel: str = "whatsapp", chat_id: str | None = None, limit: int = 50
-    ) -> tuple[PersonNoteJob, ...]:
-        return self._person_notes.jobs(channel=channel, chat_id=chat_id, limit=limit)
 
     # ── administration and diagnostics ───────────────────────────────────────
 
@@ -1810,102 +1785,6 @@ class KnowledgeService:
             return ()
         return self._identity.eligible_people_for_context(checked)
 
-    def recall_context(
-        self,
-        text: str,
-        *,
-        context: TrustedReadContext,
-        reply_to_text: str | None = None,
-        reply_to_person: str | None = None,
-        limit: int = 12,
-    ) -> KnowledgeContext:
-        """Scoped recall of ordinary, non-personal memories for one verified reader.
-
-        This is the only read path for memories that carry no statement shell.  It is
-        *not* a fallback around the statement gate: the caller has already been checked
-        against current membership and audience, and the returned rows are restricted to
-        scopes derived server-side from that same verified context.
-        """
-        checked = self._read_context(context)
-        decision = self._retrieval.decide(checked)
-        if not decision.allowed:
-            return KnowledgeContext(
-                reason=decision.reason,
-                identity_revision=self._store.identity_revision,
-                acl_epoch=self._store.acl_epoch,
-            )
-        query = " ".join(str(text or "").split()) or " ".join(str(reply_to_text or "").split())
-        if not query:
-            return KnowledgeContext(
-                reason="empty",
-                identity_revision=self._store.identity_revision,
-                acl_epoch=self._store.acl_epoch,
-            )
-        scope_keys = self._allowed_scope_keys(checked, decision, reply_to_person)
-        if not scope_keys:
-            return KnowledgeContext(
-                reason="empty",
-                identity_revision=self._store.identity_revision,
-                acl_epoch=self._store.acl_epoch,
-            )
-        placeholders = ",".join("?" for _ in scope_keys)
-        tokens = [token for token in token_re().findall(query.lower()) if len(token) > 1][:16]
-        if not tokens:
-            return KnowledgeContext(
-                reason="empty",
-                identity_revision=self._store.identity_revision,
-                acl_epoch=self._store.acl_epoch,
-            )
-        match = " OR ".join(tokens)
-        rows = self._store.query(
-            "SELECT n.id AS id, n.content AS content FROM memory2_nodes_fts"
-            " JOIN memory2_nodes n ON n.id = memory2_nodes_fts.entry_id"
-            f" WHERE n.workspace_id = ? AND n.is_deleted = 0 AND n.scope_key IN ({placeholders})"
-            " AND memory2_nodes_fts MATCH ?"
-            " AND n.id NOT IN (SELECT statement_id FROM knowledge_statements WHERE status <> 'revoked')"
-            " ORDER BY bm25(memory2_nodes_fts) ASC, n.updated_at DESC LIMIT ?",
-            (self.workspace_id, *scope_keys, match, int(max(1, min(limit, 50)))),
-        )
-        lines: list[str] = []
-        ids: list[str] = []
-        for row in rows:
-            content = str(row["content"] or "").strip()
-            if not content:
-                continue
-            lines.append(content)
-            ids.append(str(row["id"]))
-        return KnowledgeContext(
-            text="\n".join(lines),
-            statement_ids=tuple(ids),
-            identity_revision=self._store.identity_revision,
-            acl_epoch=self._store.acl_epoch,
-            context_revision=f"legacy:{self._store.acl_epoch}:{len(ids)}",
-            reason="ok" if ids else "empty",
-        )
-
-    def _allowed_scope_keys(
-        self,
-        context: TrustedReadContext,
-        decision: Any,
-        reply_to_person: str | None,
-    ) -> tuple[str, ...]:
-        """Scope keys this exact reader may search, derived from the verified context."""
-        keys = [context.scope_key()]
-        keys.append(f"channel:{context.channel}:user:{context.principal_id.split(':')[-1]}")
-        keys.append(f"workspace:{self.workspace_id}:global")
-        for candidate in (reply_to_person,):
-            if not candidate:
-                continue
-            person_id = self.person_for_principal(str(candidate)) or self._identity.canonical_id(
-                str(candidate)
-            )
-            if person_id and self._identity.get_person(person_id) is not None:
-                keys.append(f"contact:{person_id}")
-        principal_person = self.person_for_principal(context.principal_id)
-        if principal_person:
-            keys.append(f"contact:{principal_person}")
-        return tuple(dict.fromkeys(keys))
-
     def admin_context_for(self, *, reason: str) -> TrustedAdminContext:
         """Issue an admin context from Policy's own owner decision.
 
@@ -1921,28 +1800,6 @@ class KnowledgeService:
             authorization_ref=f"policy:{reason}",
             owner=True,
         )
-
-    def maintenance_scope_keys(
-        self,
-        *,
-        scope: str,
-        channel: str | None = None,
-        chat_id: str | None = None,
-        sender_id: str | None = None,
-    ) -> tuple[str, ...]:
-        """Scope keys for an authorized maintenance query.
-
-        Administrative diagnostics may filter by scope; the key layout stays inside the
-        module so no consumer builds these strings itself.
-        """
-        keys: list[str] = []
-        if scope in {"chat", "all"} and channel and chat_id:
-            keys.append(f"channel:{channel}:chat:{chat_id}")
-        if scope in {"user", "all"} and channel and (sender_id or chat_id):
-            keys.append(f"channel:{channel}:user:{(sender_id or chat_id or '').strip()}")
-        if scope in {"global", "all"}:
-            keys.append(f"workspace:{self.workspace_id}:global")
-        return tuple(keys)
 
 
 
@@ -2396,36 +2253,6 @@ class KnowledgeService:
         return tuple(facts)
 
 
-    def roster_for_chat(
-        self,
-        *,
-        context: TrustedReadContext,
-        participant_ids: tuple[str, ...] = (),
-    ) -> tuple[tuple[str, tuple[str, ...]], ...]:
-        """Backwards-compatible alias of :meth:`roster` with an explicit tuple."""
-        return self.roster(context=context, participant_ids=participant_ids)
-
-    def identifier_for_principal(
-        self, principal: str, *, prefer_kind: str | None = None
-    ) -> Identifier | None:
-        """The proven identifier of one principal, or ``None``.
-
-        Replaces direct lookups in the old in-memory identifier cache; the answer comes
-        from stored bindings, not from a name.
-        """
-        person_id = self.person_for_principal(principal)
-        if person_id is None:
-            return None
-        channel = str(principal).partition(":")[0] or "whatsapp"
-        resolution = self._identity.resolve_endpoint(person_id, channel, prefer_kind=prefer_kind)
-        return resolution.identifier
-
-    def person_display_name(
-        self, person_id: str, *, context: TrustedReadContext | None = None
-    ) -> str | None:
-        """Eligible address of a person.  Without a context: released names only."""
-        return self.display_name(person_id, context=context)
-
     def known_identifier_values(self) -> tuple[str, ...]:
         """Every identifier value with a proven active binding.
 
@@ -2477,14 +2304,6 @@ class KnowledgeService:
                 continue
             entries.append((name, tuple(facts)))
         return tuple(entries)
-
-    def alias_names(self, person_id: str) -> tuple[str, ...]:
-        """Aliases that are still in force.  Untrusted text, for display only.
-
-        A retracted mapping ("that was never me") is not an alias any more: it stays as
-        audit history, never as a current name, and never as a way to find the person.
-        """
-        return tuple(item.name for item in self._identity.searchable_aliases_of(person_id))
 
     def source_revoked(self, source: SourceRef) -> bool:
         return bool(self._authority.source_revoked(source))

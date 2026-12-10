@@ -346,9 +346,6 @@ def _meme_response_format(
     )
 
 
-JUDGE_MEME_RESPONSE_FORMAT: dict[str, Any] = _meme_response_format()
-
-
 def response_format_for(
     mode: str,
     *,
@@ -1445,56 +1442,3 @@ __all__ = [
     "ParticipationOpportunity",
     "response_format_for",
 ]
-
-
-class AmbientJudgeAdapter:
-    """Compatibility adapter for callers that still expect the old verdict shape.
-
-    Phase 02 migrates the decision contract; the channel caller keeps working until
-    phase 04 removes the legacy ambient path for an activated chat. The adapter maps
-    the *same* decision - the old ``answer`` verdict is a ``comment`` - and turns any
-    classified failure into the old fail-closed silence. It must never run beside
-    :class:`ParticipationJudge` for one opportunity.
-    """
-
-    def __init__(self, *, judge: ParticipationJudge) -> None:
-        self._judge = judge
-
-    async def decide(self, text: str, *, context: str = "") -> Any:
-        """The old verdict shape (``answer``/``react``/``silence``)."""
-        from yeoman_gateway.processing.ambient_judge import AmbientVerdict
-
-        opportunity = ParticipationOpportunity(
-            opportunity_id="ambient",
-            channel="",
-            chat_id="",
-            trigger="inbound",
-            source_event_ids=(),
-            observed_revision=0,
-            activation_epoch=0,
-            created_at_ms=0,
-        )
-        view: dict[str, Any] = {
-            "messages": [{"event_id": "ambient", "sender": "?", "text": text}],
-            "anchors": [],
-            "allowed_actions": ["silence", "react", "comment"],
-            "allowed_intents": ["initiate"],
-        }
-        if context:
-            view["guidance"] = ""
-            view["messages"] = [
-                {"event_id": "ambient-context", "sender": "?", "text": context},
-                {"event_id": "ambient", "sender": "?", "text": text},
-            ]
-        try:
-            decision = await self._judge.decide(opportunity, view)
-        except ParticipationDecisionError as exc:
-            logger.warning("ambient_adapter_failed reason={}", exc.reason)
-            return AmbientVerdict(action="silence")
-        except asyncio.CancelledError:
-            raise
-        if decision.action == "silence":
-            return AmbientVerdict(action="silence")
-        if decision.action == "react":
-            return AmbientVerdict(action="react", emoji=decision.emoji)
-        return AmbientVerdict(action="answer")

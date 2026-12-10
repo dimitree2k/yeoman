@@ -47,9 +47,6 @@ DEFAULT_WINDOW_LIMIT = 200
 
 #: Boundary keys in ``knowledge_meta``.  The pair (commit time, event id) is the durable
 #: forward cursor: a restart resumes *after* it instead of re-promoting history.
-BOUNDARY_MS_KEY = "statement_capture_boundary_ms"
-BOUNDARY_EVENT_KEY = "statement_capture_boundary_event_id"
-BOUNDARY_STARTED_KEY = "statement_capture_started_ms"
 
 #: Audiences that count as proven.  ``unknown`` fails closed for processing.
 PROVEN_AUDIENCES = ("known", "author_only")
@@ -723,8 +720,3 @@ class StatementCaptureProducer:
         setter = getattr(self._knowledge, "set_capture_boundary", None)
         if callable(setter):
             setter(int(created_ms), str(event_id))
-
-
-def source_texts(items: Sequence[ObservedEvent]) -> tuple[str, ...]:
-    """The literal source texts an extraction may see, in stable order."""
-    return tuple(item.text for item in items)

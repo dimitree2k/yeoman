@@ -1403,8 +1403,6 @@ _LEGACY_NODE_REQUIRED_COLUMNS: Final[dict[str, tuple[str, ...]]] = {
     "knowledge_quarantine": ("source_table", "source_pk", "reason"),
 }
 
-_SCOPE_KEY_RE: Final[re.Pattern[str]] = re.compile(r"^([a-z0-9_]+):(.+)$")
-
 _LEGACY_LINK_AUDIT_STATUSES: Final[frozenset[str]] = frozenset(
     (*LEGACY_NODE_SOURCE_STATUSES, "resolved")
 )
@@ -3450,14 +3448,6 @@ def inspect_legacy_nodes(
         quarantine_reasons=tuple(sorted(reason_counts.items())),
         source_status_counts=tuple(sorted(source_status_counts.items())),
     )
-
-
-def _parse_legacy_scope(scope_key: str) -> tuple[str, str] | None:
-    """Split the legacy ``channel:chat_id`` scope key.  Never guesses a shape."""
-    match = _SCOPE_KEY_RE.match(str(scope_key or ""))
-    if match is None:
-        return None
-    return match.group(1), match.group(2)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

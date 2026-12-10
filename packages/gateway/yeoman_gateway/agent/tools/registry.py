@@ -23,11 +23,6 @@ class ToolRegistry:
         """Register a tool."""
         self._tools[tool.name] = tool
 
-    def unregister(self, name: str) -> None:
-        """Unregister a tool by name."""
-        self._tools.pop(name, None)
-        self._disabled.pop(name, None)
-
     def disable(self, name: str, reason: str) -> None:
         """Disable a registered tool: hidden from the model and refused on execute."""
         if name in self._tools:
@@ -35,9 +30,6 @@ class ToolRegistry:
 
     def enable(self, name: str) -> None:
         self._disabled.pop(name, None)
-
-    def is_disabled(self, name: str) -> bool:
-        return name in self._disabled
 
     def disabled_tools(self) -> dict[str, str]:
         """Names and reasons of every disabled tool."""

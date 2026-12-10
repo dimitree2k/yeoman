@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Protocol
 
 from yeoman_gateway.core.models import ArchivedMessage, InboundEvent, PolicyDecision, SecurityResult
 
@@ -10,20 +10,8 @@ from yeoman_gateway.core.models import ArchivedMessage, InboundEvent, PolicyDeci
 class ReplyArchivePort(Protocol):
     """Storage port for inbound archive lookups."""
 
-    def record_inbound(self, event: InboundEvent) -> None:
-        """Persist one inbound event."""
-
     def lookup_message(self, channel: str, chat_id: str, message_id: str) -> ArchivedMessage | None:
         """Look up archived message in a specific chat."""
-
-    def lookup_message_any_chat(
-        self,
-        channel: str,
-        message_id: str,
-        *,
-        preferred_chat_id: str | None = None,
-    ) -> ArchivedMessage | None:
-        """Look up archived message across channel chats."""
 
     def lookup_messages_before(
         self,
@@ -73,21 +61,3 @@ class SecurityPort(Protocol):
 
     def check_output(self, text: str, context: dict[str, object] | None = None) -> SecurityResult:
         """Evaluate assistant output before outbound send."""
-
-
-class GroupStateReadPort(Protocol):
-    """Read-only access to one chat's group state.
-
-    The document type stays ``Any`` so the core does not import the group-state
-    package; concrete stores return a ``GroupState``.
-    """
-
-    def get(self, channel: str, chat_id: str) -> Any | None:
-        """Return this chat's state, or ``None``."""
-
-
-class RuntimeSupervisorPort(Protocol):
-    """Out-of-process runtime readiness and lifecycle port."""
-
-    def ensure_ready(self, *, auto_repair: bool, start_if_needed: bool) -> object:
-        """Ensure runtime process is healthy and ready."""

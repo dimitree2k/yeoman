@@ -153,62 +153,6 @@ class PrivateHandoffStore:
         self._save(updated, consumptions)
         return consumed
 
-    def consume_reply_once(
-        self,
-        handoff_id: str,
-        turn_id: str,
-        *,
-        now: datetime | None = None,
-    ) -> PrivateHandoff | None:
-        """Consume one reply for a grant, durably idempotent per turn."""
-        current = (now or _utc_now()).astimezone(UTC)
-        records, consumptions = self._load_state(now=current, strict=True)
-        if any(
-            consumption.handoff_id == handoff_id
-            and consumption.turn_id == turn_id
-            for consumption in consumptions
-        ):
-            return next(
-                (record for record in records if record.id == handoff_id),
-                None,
-            )
-
-        updated: list[PrivateHandoff] = []
-        consumed: PrivateHandoff | None = None
-        consumption_expiry: datetime | None = None
-        for record in records:
-            if record.id != handoff_id:
-                updated.append(record)
-                continue
-            remaining = max(0, record.remaining_replies - 1)
-            consumed = PrivateHandoff(
-                id=record.id,
-                channel=record.channel,
-                target_chat_id=record.target_chat_id,
-                target_sender_id=record.target_sender_id,
-                target_aliases=record.target_aliases,
-                origin_chat_id=record.origin_chat_id,
-                origin_label=record.origin_label,
-                created_at=record.created_at,
-                expires_at=record.expires_at,
-                remaining_replies=remaining,
-            )
-            consumption_expiry = record.expires_at
-            if remaining > 0:
-                updated.append(consumed)
-
-        if consumed is None or consumption_expiry is None:
-            return None
-        consumptions.append(
-            _PrivateHandoffConsumption(
-                handoff_id=handoff_id,
-                turn_id=turn_id,
-                expires_at=consumption_expiry,
-            )
-        )
-        self._save(updated, consumptions)
-        return consumed
-
     def _load(self, *, now: datetime | None = None) -> list[PrivateHandoff]:
         records, _consumptions = self._load_state(now=now)
         return records

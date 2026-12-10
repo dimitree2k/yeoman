@@ -17,7 +17,6 @@ MEDIA_METADATA_FIELDS = frozenset(
 )
 """Allowlisted media metadata; binary content is never part of a wire envelope."""
 
-OUTBOUND_MESSAGE_ID_FIELDS = frozenset({"providerMessageId", "clientMessageId"})
 """Separate provider acknowledgement identity from the caller's idempotency id."""
 
 
@@ -70,7 +69,6 @@ def valid_forward_content(value: object) -> bool:
                                      for k, v in media.items()))
 
 
-POLL_RESULT_FIELDS = frozenset({"name", "values", "selectableCount"})
 FORWARD_CONTENT_FIELDS = frozenset(
     {"text", "caption", "media", "forwarded", "sourceChatJid", "sourceMessageId", "provenance"}
 )

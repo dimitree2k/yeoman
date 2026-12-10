@@ -25,9 +25,7 @@ from typing import Any, Final
 from yeoman_shared.utils.helpers import ensure_dir
 
 from yeoman_gateway.knowledge.models import (
-    ERROR_CODES,
     KnowledgeError,
-    ValidationError,
 )
 
 SCHEMA_VERSION: Final[int] = 2
@@ -1141,12 +1139,6 @@ class KnowledgeStore:
     def new_id(self) -> str:
         return str(uuid.uuid4())
 
-    def next_seq(self) -> int:
-        """Monotonic operation counter for order-sensitive bookkeeping."""
-        with self._lock:
-            self._seq += 1
-            return self._seq
-
     def now_ms(self) -> int:
         """Strictly increasing timestamp for order-sensitive rows."""
         return self.stamp_ms()
@@ -1204,9 +1196,3 @@ def open_readonly(db_path: Path | str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
-
-
-def validate_reason(code: str) -> str:
-    if code not in ERROR_CODES:
-        raise ValidationError(f"unknown reason code: {code!r}")
-    return code

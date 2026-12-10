@@ -51,7 +51,6 @@ MAX_DISAGREEMENTS = 30
 #: The replay grants every action; live grants depend on budgets that are not stored.
 REPLAY_ACTIONS: tuple[str, ...] = ("silence", "react", "comment")
 REPLAY_INTENTS: frozenset[str] = frozenset({"initiate", "continue"})
-DEFAULT_CONCURRENCY = 6
 LABELS_FILE = "labels.jsonl"
 #: Owner review keys and the labels they write; skip and quit write nothing.
 LABEL_KEYS: dict[str, str] = {"a": "a_better", "b": "b_better", "s": "same"}

@@ -1208,13 +1208,6 @@ class ProcessingStore:
             ).fetchone()
         return self._event_from_row(row) if row is not None else None
 
-    def event_by_key(self, event_key: str) -> CanonicalEvent | None:
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM events WHERE event_key = ?", (event_key,)
-            ).fetchone()
-        return self._event_from_row(row) if row is not None else None
-
     # -- source authority -------------------------------------------------------------
 
     def upsert_event_source_authority(
@@ -1411,11 +1404,6 @@ class ProcessingStore:
                 (str(event_id), int(revision)),
             ).fetchone()
         return _source_authority_from_row(row) if row is not None else None
-
-    def source_authority_for_event(
-        self, event_id: str, revision: int = 1
-    ) -> dict[str, Any] | None:
-        return self.get_event_source_authority(event_id, revision)
 
     def revoke_event_source_authority(
         self,
@@ -4006,72 +3994,6 @@ class ProcessingStore:
                 (*[str(item) for item in states], str(channel), str(chat_id)),
             ).fetchone()
         return int(row["c"])
-
-    def thread_source_refs(
-        self, thread_id: str, *, limit_turns: int = 5
-    ) -> list[tuple[str, str, str, str | None]]:
-        """Sources of a thread's most recent turns: (turn_id, event_id, role, message_id).
-
-        The continuity signals need the thread's sources, not only its *active* turn's: a
-        closed turn still proves what a thread is about (routing spec, criterion 14).
-        """
-        if not thread_id:
-            return []
-        with self._lock:
-            turns = self._conn.execute(
-                "SELECT turn_id FROM turns WHERE thread_id = ?"
-                " ORDER BY opened_ms DESC, turn_id DESC LIMIT ?",
-                (str(thread_id), max(1, int(limit_turns))),
-            ).fetchall()
-            turn_ids = [str(row["turn_id"]) for row in turns]
-            if not turn_ids:
-                return []
-            placeholders = ",".join(["?"] * len(turn_ids))
-            rows = self._conn.execute(
-                f"SELECT turn_id, event_id, role, source_message_id FROM turn_sources"
-                f" WHERE turn_id IN ({placeholders}) AND removed_ms IS NULL"
-                f" ORDER BY added_ms, event_id",
-                tuple(turn_ids),
-            ).fetchall()
-        return [
-            (
-                str(row["turn_id"]),
-                str(row["event_id"]),
-                str(row["role"] or "context"),
-                None if row["source_message_id"] is None else str(row["source_message_id"]),
-            )
-            for row in rows
-        ]
-
-    def thread_effect_ids(
-        self, thread_id: str, *, states: tuple[str, ...] = ("sent",), limit: int = 50
-    ) -> list[str]:
-        """Effect ids of a whole thread, newest turns first."""
-        if not thread_id:
-            return []
-        placeholders = ",".join(["?"] * len(states))
-        with self._lock:
-            rows = self._conn.execute(
-                f"SELECT e.effect_id FROM effects e JOIN turns t ON t.turn_id = e.turn_id"
-                f" WHERE t.thread_id = ? AND e.state IN ({placeholders})"
-                f" ORDER BY e.created_ms DESC, e.effect_id LIMIT ?",
-                (str(thread_id), *[str(item) for item in states], int(limit)),
-            ).fetchall()
-        return [str(row["effect_id"]) for row in rows]
-
-    def effect_ids_for_turn(self, turn_id: str, *, states: tuple[str, ...] | None = None) -> list[str]:
-        """Effect ids of one turn, looked up directly instead of scanning a page."""
-        if not turn_id:
-            return []
-        query = "SELECT effect_id FROM effects WHERE turn_id = ?"
-        params: list[Any] = [str(turn_id)]
-        if states:
-            query += f" AND state IN ({','.join(['?'] * len(states))})"
-            params.extend(str(item) for item in states)
-        query += " ORDER BY created_ms, effect_id"
-        with self._lock:
-            rows = self._conn.execute(query, tuple(params)).fetchall()
-        return [str(row["effect_id"]) for row in rows]
 
     def effect_meta(self, effect_id: str) -> Any:
         """Lineage projection of one effect, looked up directly by id."""

@@ -429,13 +429,6 @@ class ThreadActor:
             )
         return ref
 
-    def stop_turn(
-        self, turn_id: str, principal: str, *, channel: str = "", chat_id: str = ""
-    ) -> TurnRef:
-        return self.correct_turn(
-            turn_id, principal, channel=channel, chat_id=chat_id, reason="stop"
-        )
-
 
 class ThreadActorRegistry:
     """Builds actors on demand so the postbox survives a restart."""
