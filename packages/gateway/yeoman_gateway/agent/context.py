@@ -470,6 +470,7 @@ Skills with available="false" need dependencies installed first - you can try in
                 "Do not ask questions to keep the conversation open.",
                 "Do not end an otherwise complete answer with a question.",
                 "A repair question should stand alone, be brief, and stop after the missing piece is named.",
+                "When you cannot tell what someone means or wants from you, ask back in a few casual words in their language, as a friend would (for example 'wdym?' or 'was meinst du?'). Do not explain what you cannot do, list the context you would need, or describe what you see.",
             ]
         )
 
@@ -840,6 +841,7 @@ When a user asks you to send, create, or reply with a voice message / Sprachnach
         """Build user message content with optional base64-encoded images."""
         text_with_context = self._with_reply_context(text, metadata)
         text_with_context = self._with_replies_since_message(text_with_context, metadata)
+        text_with_context = self._with_sticker_context(text_with_context, metadata)
         text_with_context = self._with_conversation_state(text_with_context, metadata)
         text_with_context = self._with_group_state(text_with_context, metadata)
         text_with_context = self._with_private_handoff_context(text_with_context, metadata)
@@ -1138,6 +1140,33 @@ When a user asks you to send, create, or reply with a voice message / Sprachnach
             "already_sent:",
         ]
         lines.extend(f"{index}. {reply}" for index, reply in enumerate(replies, 1))
+        return f"{text}\n\n" + "\n".join(lines)
+
+    @staticmethod
+    def _with_sticker_context(text: str, metadata: dict[str, Any] | None) -> str:
+        """Tell the model that the current message is a sticker: a reaction, not a request.
+
+        The vision caption made a sticker look like a photo to identify (2026-12-10: a
+        winter-scene sticker after Arvid's answer got a paragraph about not identifying
+        people). The media kind comes from the bridge, so this needs no reading of text.
+        """
+        if not metadata:
+            return text
+        if str(metadata.get("media_kind") or "").strip().lower() != "sticker":
+            return text
+        lines = [
+            "[Sticker Message]",
+            "usage: The current message is a sticker: a picture reaction, like an emoji or "
+            "a GIF. People send stickers to react to the latest messages in the chat, "
+            "often to your own last reply. Read it as a reaction to that.",
+            "usage: Any description of the picture was written by an automatic image "
+            "captioner, not by the sender. The sticker asks you nothing.",
+            "usage: Never describe the sticker, identify anyone in it, explain what you can "
+            "or cannot do, or ask for context about it.",
+            "usage: If the sender's own words ask you something, answer those words. "
+            "Otherwise reply with one fitting ::reaction::<emoji>, or one short line that "
+            "plays along with the joke, or exactly [SKIP] and nothing else when nothing fits.",
+        ]
         return f"{text}\n\n" + "\n".join(lines)
 
     @staticmethod
