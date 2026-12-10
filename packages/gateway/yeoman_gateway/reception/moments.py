@@ -49,7 +49,7 @@ from yeoman_gateway.reception.labeler import (
 from yeoman_gateway.reception.store import now_ms as _now_ms
 
 MOMENTS_ROUTE = "reception.moments"
-PROMPT_VERSION = "reception-moments-v3"
+PROMPT_VERSION = "reception-moments-v4"
 SCHEMA_VERSION = 2
 KINDS = ("friction", "warm", "theme")
 #: Whom a moment is about; friction and warm moments count only ``toward`` Arvid.
@@ -154,17 +154,19 @@ MOMENTS_SYSTEM_PROMPT = (
     "person returns to, not one lively debate; at most one new theme per person, and "
     "never two themes for the same topic.\n"
     "sensitive: true when the moment touches religion, ethnicity, nationality-based "
-    "hostility, migration, crime, violence or its victims, sexuality, health or mental "
-    "health; Arvid never teases about those. Party politics, countries' foreign policy, "
-    "brands, hobbies, media and technology are not sensitive.\n"
+    "hostility, migration, gender politics, crime, violence or its victims. Party "
+    "politics, countries' foreign policy, brands, hobbies, media and technology are not "
+    "sensitive. Still note sensitive themes; the group's setting decides whether they "
+    "are kept.\n"
     "toward: arvid when the moment is about how the person treats Arvid, member when it "
     "is about another member, topic for a theme.\n"
     "Rules: at most 8 moments, at most 2 per person. summary: one English sentence in "
     "the third person without any name or reference, under 160 characters, paraphrased; "
     "never copy more than three words in a row (e.g. \"told the group not to discuss "
     "things with the bot\", \"keeps posting news against Russia\"). Never mention other "
-    "people. Never note health, sexuality, religion, money trouble, family, work trouble, "
-    "location or anything that sounds private, and never who joins or leaves the group. "
+    "people. Never note health, mental health, sexuality, money trouble, family, work "
+    "trouble, location or anything that sounds private, and never who joins or leaves "
+    "the group. "
     "person: the p-reference of the author. message_id: that person's message that shows "
     "it best. strength from 0 to 1: how memorable (1 = a line people would joke about "
     "later). Known themes per person are listed; when a message repeats one, put it under "
@@ -745,7 +747,7 @@ def build_moment_batches(
 
 
 def parse_moments(
-    raw: str, batch: MomentBatch
+    raw: str, batch: MomentBatch, *, allow_sensitive: bool = False
 ) -> tuple[list[MomentItem], list[Reinforcement]] | None:
     """Validated items only; ``None`` means the answer was not usable JSON."""
     text = str(raw or "").strip()
@@ -775,8 +777,9 @@ def parse_moments(
         # Friction and warmth only count toward Arvid; members' quarrels are not his.
         if kind in ("friction", "warm") and toward != "arvid":
             continue
-        # A theme about religion, origin, crime or health is never material for a joke.
-        if kind == "theme" and entry.get("sensitive") is not False:
+        # Themes about religion, origin, migration or crime are kept only in groups the
+        # owner opened for them (``momentsSensitiveChats``).
+        if kind == "theme" and entry.get("sensitive") is not False and not allow_sensitive:
             continue
         # The source must be the person's own message, never somebody else's.
         if batch.message_people.get(opaque) != ref:
@@ -847,7 +850,9 @@ class MomentsExtractor:
         max_input_tokens: int = 6_000,
         max_output_tokens: int = MAX_OUTPUT_TOKENS,
         timeout_seconds: float = TIMEOUT_SECONDS,
+        allow_sensitive: Callable[[str], bool] | None = None,
     ) -> None:
+        self._allow_sensitive = allow_sensitive
         self._store = store
         self._history = history
         self._client_factory = client_factory
@@ -911,8 +916,12 @@ class MomentsExtractor:
         except RouteUnavailableError:
             return MomentsOutcome("failed", "route_unavailable")
         calls = added = reinforced = 0
+        try:
+            sensitive_ok = bool(self._allow_sensitive and self._allow_sensitive(str(chat_id)))
+        except Exception:  # noqa: BLE001 - an unreadable setting keeps the filter on
+            sensitive_ok = False
         for batch in batches:
-            used, parsed, reason = await self._call(route, batch)
+            used, parsed, reason = await self._call(route, batch, allow_sensitive=sensitive_ok)
             calls += used
             if parsed is None:
                 return MomentsOutcome(
@@ -939,7 +948,7 @@ class MomentsExtractor:
         return MomentsOutcome("done", "", calls=calls, added=added, reinforced=reinforced)
 
     async def _call(
-        self, route: Any, batch: MomentBatch
+        self, route: Any, batch: MomentBatch, *, allow_sensitive: bool = False
     ) -> tuple[int, tuple[list[MomentItem], list[Reinforcement]] | None, str]:
         messages = moments_messages(batch.payload)
         reason = "invalid_output"
@@ -975,7 +984,9 @@ class MomentsExtractor:
             if str(getattr(reply, "finish_reason", "") or "") == "error":
                 reason = "provider_error"
                 continue
-            parsed = parse_moments(str(getattr(reply, "content", "") or ""), batch)
+            parsed = parse_moments(
+                str(getattr(reply, "content", "") or ""), batch, allow_sensitive=allow_sensitive
+            )
             if parsed is not None:
                 return attempt, parsed, ""
             logger.warning("reception_moments_invalid_json attempt={}", attempt)

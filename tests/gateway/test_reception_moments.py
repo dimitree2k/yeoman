@@ -470,3 +470,23 @@ def test_directory_matches_finds_owner_names_and_follows_merges(tmp_path: Path) 
         assert directory_matches(conn, "Nobody") == {}
     finally:
         conn.close()
+
+
+def test_sensitive_themes_are_kept_only_where_the_owner_allows_them() -> None:
+    (batch,) = build_moment_batches(
+        day=day_window(NOW), rows=_rows(), person_of={"h1": "personA", "h3": "personB"},
+        themes={},
+    )
+    raw = json.dumps({
+        "moments": [
+            {"person": "p2", "kind": "theme", "message_id": "m3", "strength": 0.8,
+             "toward": "topic", "sensitive": True, "summary": "keeps posting about migration"},
+        ],
+        "reinforced": [],
+    })
+    default = parse_moments(raw, batch)
+    opened = parse_moments(raw, batch, allow_sensitive=True)
+    assert default is not None and default[0] == []
+    assert opened is not None and [item.summary for item in opened[0]] == [
+        "keeps posting about migration"
+    ]
