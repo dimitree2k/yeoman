@@ -1,4 +1,8 @@
+import sys
+
 from dotenv import load_dotenv
+from yeoman_shared.config.loader import ConfigLoadError
+from yeoman_shared.config.schema import UnsupportedHistoryConfigError
 from yeoman_shared.utils.helpers import resolve_yeoman_path
 
 # Load .env file from ~/.yeoman/ if it exists
@@ -9,7 +13,11 @@ from yeoman_gateway.cli.commands import app  # noqa: E402
 
 
 def main() -> None:
-    app()
+    try:
+        app()
+    except (ConfigLoadError, UnsupportedHistoryConfigError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":
