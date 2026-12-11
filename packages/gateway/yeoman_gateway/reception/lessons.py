@@ -376,14 +376,6 @@ def _mentions_other(row: Mapping[str, Any], *, arvid_native: set[str]) -> bool:
     return False
 
 
-def _reply_labels(labels: Sequence[Any], arvid_message_id: str) -> list[Any]:
-    return [
-        item
-        for item in labels
-        if str(item.arvid_message_id) == str(arvid_message_id) and item.responds_to_arvid == "yes"
-    ]
-
-
 def collect_proposer_input(
     *,
     chat_id: str,

@@ -25,24 +25,11 @@ from typing import Any, Final
 from yeoman_shared.utils.helpers import ensure_dir
 
 from yeoman_gateway.knowledge.models import (
-    ERROR_CODES,
     KnowledgeError,
-    ValidationError,
 )
 
 SCHEMA_VERSION: Final[int] = 2
 TOOL_VERSION: Final[str] = "knowledge/2.0.0"
-
-#: Reasons for quarantined legacy rows.  Never contains row content.
-QUARANTINE_REASONS: Final[tuple[str, ...]] = (
-    "profile-without-source",
-    "legacy-node-without-fact-shell",
-    "unknown-audience",
-    "unproven-role",
-    "unproven-identifier-link",
-    "schema-unknown",
-    "revoked-source",
-)
 
 META_KEYS: Final[dict[str, str]] = {
     "schema_version": str(SCHEMA_VERSION),
@@ -1141,12 +1128,6 @@ class KnowledgeStore:
     def new_id(self) -> str:
         return str(uuid.uuid4())
 
-    def next_seq(self) -> int:
-        """Monotonic operation counter for order-sensitive bookkeeping."""
-        with self._lock:
-            self._seq += 1
-            return self._seq
-
     def now_ms(self) -> int:
         """Strictly increasing timestamp for order-sensitive rows."""
         return self.stamp_ms()
@@ -1194,19 +1175,3 @@ class KnowledgeStore:
             if name in present:
                 out[name] = int(self.scalar(f"SELECT COUNT(*) FROM {name}") or 0)
         return out
-
-
-def open_readonly(db_path: Path | str) -> sqlite3.Connection:
-    """Open a snapshot read-only for migration inspection.  Never writes."""
-    path = Path(db_path).expanduser()
-    uri = f"file:{path}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    return conn
-
-
-def validate_reason(code: str) -> str:
-    if code not in ERROR_CODES:
-        raise ValidationError(f"unknown reason code: {code!r}")
-    return code

@@ -9,9 +9,10 @@ import typer
 from rich.table import Table
 
 from yeoman_gateway import __logo__
+from yeoman_gateway.app.gateway_processes import _find_gateway_pids, _stop_gateway_processes
 
 from .core import app, console
-from .gateway_commands import _find_gateway_pids, _start_gateway_daemon, _stop_gateway_processes
+from .gateway_commands import _start_gateway_daemon
 
 channels_app = typer.Typer(help="Manage channels")
 app.add_typer(channels_app, name="channels")

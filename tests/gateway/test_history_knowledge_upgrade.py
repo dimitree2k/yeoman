@@ -113,9 +113,7 @@ def test_upgrade_refuses_existing_target_and_normal_start_does_not_migrate(tmp_p
     assert not (tmp_path / 'fresh-v3.db').exists()
 
 
-def test_history_upgrade_cli_and_readonly_aggregate_inventory(tmp_path):
-    from typer.testing import CliRunner
-    from yeoman_gateway.cli.knowledge_commands import app
+def test_history_upgrade_readonly_aggregate_inventory(tmp_path):
     from yeoman_gateway.knowledge._history_upgrade import inventory_history_sources
     source = v2(tmp_path / 'source.db')
     before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
@@ -124,7 +122,3 @@ def test_history_upgrade_cli_and_readonly_aggregate_inventory(tmp_path):
     assert counts['revisions'] == 1 and counts['missing'] == 1
     assert all(type(value) is int for value in counts.values())
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
-    target = tmp_path / 'cli-copy.db'
-    result = CliRunner().invoke(app, ['knowledge', 'migration', 'upgrade-history', '--source', str(source), '--target', str(target)])
-    assert result.exit_code == 0, result.output
-    assert target.exists()

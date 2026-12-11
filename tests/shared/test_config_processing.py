@@ -47,12 +47,9 @@ def test_processing_carries_the_v1_start_values() -> None:
     assert processing.reconciliation.backoff_seconds == [5, 15, 45, 120, 300, 600]
     assert processing.reconciliation.claim_lease_seconds == 30
     assert processing.reconciliation.probe_timeout_ms == 10_000
-    assert processing.extraction.idle_seconds == 60
-    assert processing.extraction.max_delay_seconds == 300
     assert processing.retention.journal_payload_days == 7
     assert processing.retention.lineage_metadata_days == 30
     assert processing.retention.unresolved_days == 90
-    assert processing.retention.shared_fact_days == 90
 
 
 def test_negative_limits_are_rejected() -> None:
@@ -143,13 +140,11 @@ def test_shadow_chats_are_observed_only() -> None:
 def test_two_global_generations_are_allowed_but_not_default() -> None:
     """Spec section 4: one generation by default, two only after isolation testing."""
     assert Config().processing.threads.max_generations_global == 1
-    assert Config().processing.threads.max_generations_per_thread == 1
 
     two = ProcessingConfig.model_validate(
-        {"threads": {"max_generations_global": 2, "max_generations_per_thread": 2}}
+        {"threads": {"max_generations_global": 2}}
     )
     assert two.threads.max_generations_global == 2
-    assert two.threads.max_generations_per_thread == 2
 
     with pytest.raises(ValidationError):
         ProcessingConfig.model_validate({"threads": {"max_generations_global": 3}})

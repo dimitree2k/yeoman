@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
+from yeoman_gateway.history.audience import EvidenceAudience as EvidenceAudience
 from yeoman_gateway.knowledge.models import (
     KnowledgeError,
     SourceRef,
@@ -20,60 +21,7 @@ from yeoman_gateway.knowledge.models import (
     TrustedCaptureContext,
     TrustedIdentityObservation,
     TrustedReadContext,
-    ValidationError,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class EvidenceAudience:
-    """Who may read one archived source revision.
-
-    ``status`` is one of ``known`` (a proven member list), ``author_only`` (the author
-    is the only reader) or ``unknown`` (no proven basis - the caller must fail closed).
-    """
-
-    status: str
-    members: frozenset[str] = frozenset()
-    snapshot_id: str | None = None
-    policy_revision: str | None = None
-    allowed: frozenset[str] = frozenset()
-    explicit: bool = False
-
-    @classmethod
-    def known(
-        cls,
-        members: frozenset[str] | set[str],
-        *,
-        snapshot_id: str | None = None,
-        policy_revision: str | int | None = None,
-    ) -> "EvidenceAudience":
-        return cls(
-            status="known",
-            members=frozenset(members),
-            snapshot_id=snapshot_id,
-            policy_revision=(
-                str(policy_revision) if policy_revision is not None else None
-            ),
-        )
-
-    @classmethod
-    def author_only(
-        cls,
-        *,
-        snapshot_id: str | None = None,
-        policy_revision: str | int | None = None,
-    ) -> "EvidenceAudience":
-        return cls(
-            status="author_only",
-            snapshot_id=snapshot_id,
-            policy_revision=(
-                str(policy_revision) if policy_revision is not None else None
-            ),
-        )
-
-    @classmethod
-    def unknown(cls) -> "EvidenceAudience":
-        return cls(status="unknown")
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,11 +165,6 @@ class FakePolicyAuthority:
         self.capture_refs.add(str(request_id))
         return str(request_id)
 
-    def issue_admin(self, authorization_ref: str) -> str:
-        """Register one admin authorization reference as valid."""
-        self.admin_refs.add(str(authorization_ref))
-        return str(authorization_ref)
-
     def current_policy_revision(self) -> int:
         return int(self.revision)
 
@@ -282,9 +225,3 @@ class FakeClock:
 
 def wall_clock_ms() -> int:
     return int(time.time() * 1000)
-
-
-def require_context_type(context: Any, expected: type, name: str) -> Any:
-    if not isinstance(context, expected):
-        raise ValidationError(f"{name} must be a {expected.__name__}")
-    return context

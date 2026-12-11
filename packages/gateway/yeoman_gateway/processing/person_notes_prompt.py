@@ -22,7 +22,7 @@ from typing import Any
 from yeoman_gateway.agent.untrusted import neutralize_markers, wrap_external_content
 from yeoman_gateway.knowledge.models import PersonNoteLine
 from yeoman_gateway.reception.labeler import strip_identifiers
-from yeoman_gateway.trends.scorer import _json_object
+from yeoman_gateway.response_json import extract_json
 
 PERSON_NOTES_PROMPT_VERSION = "person-notes-v1"
 MAX_OBSERVED_LINES = 4
@@ -200,7 +200,7 @@ def parse_observed_lines(
     but are no longer current members.  Both are whole-word comparisons, never
     keyword lists.
     """
-    payload = _json_object(str(raw or ""))
+    payload = extract_json(str(raw or ""))
     if not isinstance(payload, Mapping) or not isinstance(payload.get("lines"), list):
         raise ValueError("schema_mismatch")
     members = {" ".join(str(name or "").split()).casefold() for name in member_names}

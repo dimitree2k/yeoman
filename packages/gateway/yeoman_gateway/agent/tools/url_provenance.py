@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import ipaddress
-from urllib.parse import SplitResult, urlsplit, urlunsplit
+from urllib.parse import SplitResult, urlsplit
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
-_PROSE_CLOSERS = ".,。 ，、！？；：”’»"
-_CLOSING_PAIRS = {")": "(", "]": "[", "}": "{"}
 
 
 def _canonical_host(host: str, *, strip_www: bool) -> str | None:
@@ -44,61 +42,6 @@ def _parse_http_url(raw_url: str) -> tuple[SplitResult, str] | None:
     except ValueError:
         return None
     return parsed, host
-
-
-def trim_explicit_url_token(raw_token: str) -> str:
-    """Remove unambiguous prose/markdown wrappers, not valid URL punctuation."""
-    candidate = raw_token.strip("`")
-    while candidate and candidate[-1] in _PROSE_CLOSERS:
-        candidate = candidate[:-1]
-    while candidate and candidate[-1] in _CLOSING_PAIRS:
-        closing = candidate[-1]
-        opening = _CLOSING_PAIRS[closing]
-        if candidate.count(closing) <= candidate.count(opening):
-            break
-        candidate = candidate[:-1]
-    try:
-        parsed = urlsplit(candidate)
-    except ValueError:
-        parsed = None
-    if (
-        parsed is not None
-        and parsed.query
-        and set(parsed.query) <= {"!", "?"}
-    ):
-        candidate = candidate[: candidate.index("?")]
-    return candidate.rstrip("`")
-
-
-def normalize_http_url(raw_url: str, *, trim_token: bool = False) -> str | None:
-    candidate = (
-        trim_explicit_url_token(raw_url)
-        if trim_token
-        else raw_url
-    )
-    parsed_result = _parse_http_url(candidate)
-    if parsed_result is None:
-        return None
-    parsed, host = parsed_result
-    canonical_host = _canonical_host(host, strip_www=True)
-    if canonical_host is None:
-        return None
-    if ":" in canonical_host:
-        netloc = f"[{canonical_host}]"
-    else:
-        netloc = canonical_host
-    port = parsed.port
-    if port is not None and port != _DEFAULT_PORTS[parsed.scheme.lower()]:
-        netloc += f":{port}"
-    return urlunsplit(
-        (
-            parsed.scheme.lower(),
-            netloc,
-            parsed.path,
-            parsed.query,
-            "",
-        )
-    )
 
 
 def provenance_transition_error(

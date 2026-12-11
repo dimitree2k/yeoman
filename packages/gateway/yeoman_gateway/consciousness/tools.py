@@ -19,7 +19,6 @@ from yeoman_gateway.consciousness.approval import PendingSpeakupApproval, Speaku
 from yeoman_gateway.consciousness.log import SpeakupLog, deterministic_effect_id
 from yeoman_gateway.history.export import secondary_consumer
 from yeoman_gateway.policy.engine import PolicyEngine
-from yeoman_gateway.policy.persona import load_persona_text
 
 DEFAULT_HELPFUL_ACTIONS = {
     "answer_open_question",
@@ -114,22 +113,6 @@ class SpeakupProposal:
     payload_hash: str = ""
 
 
-def with_proposal_revision(proposal: SpeakupProposal, revision: int) -> SpeakupProposal:
-    """Return the proposal at a new revision with its payload hash recomputed."""
-    updated = replace(proposal, proposal_revision=int(revision))
-    return replace(
-        updated,
-        payload_hash=canonical_payload_hash(
-            channel=updated.channel,
-            chat_id=updated.chat_id,
-            content=updated.message,
-            action_type=updated.action_type,
-            reply_to_message_id=updated.reply_to_message_id,
-            revision=updated.proposal_revision,
-        ),
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class EligibleChat:
     channel: str
@@ -190,9 +173,6 @@ class ConsciousnessTools:
     def begin_run(self, *, trigger: str) -> None:
         self._trigger = trigger
         self._proposals.clear()
-
-    def current_trigger(self) -> str:
-        return self._trigger
 
     def set_participation_submission(self, submission: object) -> None:
         """Bind approvals to the same admission-aware submission used by runtime."""
@@ -278,12 +258,6 @@ class ConsciousnessTools:
             for chat in self._eligible_chats()
         ]
 
-    def is_chat_eligible(self, channel: str, chat_id: str) -> bool:
-        return any(
-            chat.channel == channel and chat.chat_id == chat_id
-            for chat in self._eligible_chats()
-        )
-
     @secondary_consumer
     async def read_chat_window(
         self,
@@ -335,69 +309,6 @@ class ConsciousnessTools:
             return {'status': 'ok', 'hits': [{'content': text} for text in result.entry_texts]}
         return {"status": "ok", "hits": []}
 
-
-    async def read_speakup_history(
-        self,
-        chat_id: str,
-        n: int = 20,
-        *,
-        channel: str | None = None,
-    ) -> dict[str, object]:
-        eligible = self._resolve_eligible(chat_id, channel=channel)
-        if eligible == "ambiguous_chat_id":
-            return {"status": "rejected", "reason": "ambiguous_chat_id", "history": []}
-        if eligible is None:
-            return {"status": "rejected", "reason": "chat_not_eligible", "history": []}
-        history = await self.log.history(
-            eligible.channel,
-            eligible.chat_id,
-            limit=max(1, min(int(n), 50)),
-        )
-        return {"status": "ok", "history": history}
-
-    async def read_persona_for_chat(
-        self,
-        chat_id: str,
-        *,
-        channel: str | None = None,
-    ) -> dict[str, object]:
-        eligible = self._resolve_eligible(chat_id, channel=channel)
-        if eligible == "ambiguous_chat_id":
-            return {"status": "rejected", "reason": "ambiguous_chat_id"}
-        if eligible is None:
-            return {"status": "rejected", "reason": "chat_not_eligible"}
-        resolved = self.policy_engine.resolve_policy(eligible.channel, eligible.chat_id)
-        try:
-            text = load_persona_text(resolved.persona_file, self.policy_engine.workspace)
-        except Exception:
-            return {"status": "ok", "persona": None}
-        return {"status": "ok", "persona": text}
-
-    async def read_daily_usage(
-        self,
-        chat_id: str,
-        *,
-        channel: str | None = None,
-    ) -> dict[str, object]:
-        eligible = self._resolve_eligible(chat_id, channel=channel)
-        if eligible == "ambiguous_chat_id":
-            return {"status": "rejected", "reason": "ambiguous_chat_id"}
-        if eligible is None:
-            return {"status": "rejected", "reason": "chat_not_eligible"}
-        budget = await self._evaluate_opportunity_budget(
-            eligible,
-            trigger=self._trigger,
-        )
-        return {
-            "status": "ok",
-            "daily_cap": budget["effective_daily_cap"],
-            "base_daily_cap": budget["base_daily_cap"],
-            "max_daily_cap": budget["max_daily_cap"],
-            "sent_today": budget["sent_today"],
-            "daily_remaining": budget["daily_remaining"],
-            "budget_allowed": budget["allowed"],
-            "budget_reason": budget["reason"],
-        }
 
     @secondary_consumer
     async def propose_speakup(

@@ -46,9 +46,6 @@ class A2AWorkerRegistry:
             raise ValueError(f"A2A worker '{worker.name}' is already registered")
         self._workers[worker.name] = worker
 
-    def unregister(self, name: str) -> None:
-        self._workers.pop(str(name).strip(), None)
-
     def get(self, name: str) -> A2AWorker | None:
         return self._workers.get(str(name).strip())
 

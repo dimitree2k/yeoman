@@ -1651,7 +1651,7 @@ class EnginePolicyAdapter(PolicyPort):
 
         config = load_config()
         try:
-            from yeoman_gateway.cli.commands import _stop_gateway_processes
+            from yeoman_gateway.app.gateway_processes import _stop_gateway_processes
 
             _stop_gateway_processes(config.gateway.port)
         except Exception:

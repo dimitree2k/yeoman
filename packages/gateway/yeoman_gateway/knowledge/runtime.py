@@ -297,11 +297,6 @@ class RuntimeKnowledgeSources:
         )
         return source
 
-    def register_sources(
-        self, entries: Iterable[tuple[SourceRef, EvidenceAudience]]
-    ) -> tuple[SourceRef, ...]:
-        return tuple(self.register_source(source, audience) for source, audience in entries)
-
     def revoke(self, source: SourceRef) -> None:
         if self.processing_store is not None:
             self.processing_store.revoke_event_source_authority(

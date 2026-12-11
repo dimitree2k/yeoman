@@ -189,11 +189,32 @@ def _restore_path_default_provenance(config: Config, original: Any) -> None:
         (config.memory, memory, ("db_path",)),
         (config.memory.wal, memory.get("wal", {}), ("state_dir",)),
         (config.knowledge, knowledge, ("db_path", "legacy_contacts_paths", "legacy_memory_paths")),
-        (config.ipc, ipc, ("gateway_socket_path", "overseer_socket_path")),
+        (config.ipc, ipc, ("gateway_socket_path",)),
     ):
         for field in fields:
             if not isinstance(source, dict) or field not in source:
                 model.__pydantic_fields_set__.discard(field)
+
+
+# Settings that were removed from sections which reject unknown keys. An
+# older config.json still carries them, so they are dropped before validation.
+_RETIRED_KEYS: tuple[tuple[str, ...], ...] = (
+    ("processing", "extraction"),
+    ("processing", "threads", "max_generations_per_thread"),
+    ("processing", "retention", "shared_fact_days"),
+    ("processing", "reception", "alert_hour"),
+    ("processing", "reception", "sticker_vision"),
+    ("processing", "reception", "lessons_approval"),
+)
+
+
+def _drop_retired_keys(snake: dict[str, Any]) -> None:
+    for *parents, key in _RETIRED_KEYS:
+        section: Any = snake
+        for part in parents:
+            section = section.get(part) if isinstance(section, dict) else None
+        if isinstance(section, dict):
+            section.pop(key, None)
 
 
 def _migrate_config_with_change(data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -307,6 +328,8 @@ def _migrate_config_with_change(data: dict[str, Any]) -> tuple[dict[str, Any], b
                 memory_cfg[key] = memory2_cfg[key]
         snake.pop("memory2", None)
 
+    _drop_retired_keys(snake)
+
     apply_missing_defaults(snake)
     snake["config_version"] = CONFIG_VERSION
 
@@ -373,7 +396,7 @@ def _config_payload(config: Config) -> dict[str, Any]:
             data["knowledge"],
             ("db_path", "legacy_contacts_paths", "legacy_memory_paths"),
         ),
-        (config.ipc, data["ipc"], ("gateway_socket_path", "overseer_socket_path")),
+        (config.ipc, data["ipc"], ("gateway_socket_path",)),
     )
     for model, payload, fields in path_fields:
         for field in fields:

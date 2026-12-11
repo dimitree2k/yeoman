@@ -19,7 +19,6 @@ from yeoman_gateway.processing.store import ProcessingStore
 _DELIVERED_RECEIPT_STATUSES: frozenset[str] = frozenset({"delivered", "read", "played"})
 
 #: Receipt statuses that prove the transport rejected it before acceptance.
-_REJECTED_RECEIPT_STATUSES: frozenset[str] = frozenset({"failed", "error", "rejected"})
 
 
 def is_group_chat(channel: str, chat_id: str) -> bool:

@@ -859,11 +859,6 @@ _TRANSITIONS: Mapping[str, frozenset[str]] = {
 }
 
 
-def allowed_transitions(state: str) -> frozenset[str]:
-    """States reachable from *state*. Unknown states have no transitions."""
-    return _TRANSITIONS.get(state, frozenset())
-
-
 def validate_transition(
     current: str,
     target: str,

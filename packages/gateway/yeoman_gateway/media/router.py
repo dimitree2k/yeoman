@@ -172,27 +172,6 @@ class ModelRouter:
             error_type=error_type,
         )
 
-    def clear_cooldown(self, profile_name: str) -> None:
-        """Manually clear cooldown for a profile (e.g., after successful request)."""
-        self._state.cooldowns.pop(profile_name, None)
-
-    def get_cooldown_state(self) -> dict[str, tuple[float, str]]:
-        """Get current cooldown state for diagnostics.
-
-        Returns:
-            Dict mapping profile_name to (expires_at_monotonic, error_type)
-        """
-        now = time.monotonic()
-        # Clean expired entries
-        expired = [name for name, entry in self._state.cooldowns.items() if now >= entry.until]
-        for name in expired:
-            del self._state.cooldowns[name]
-
-        return {
-            name: (entry.until, entry.error_type)
-            for name, entry in self._state.cooldowns.items()
-        }
-
     def _to_resolved(self, route_key: str, profile_name: str, profile: "ModelProfile") -> ResolvedProfile:
         return ResolvedProfile(
             route_key=route_key,

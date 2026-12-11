@@ -19,8 +19,6 @@ from yeoman_gateway.knowledge.models import (
     IdentifierBinding,
     KnowledgeError,
     NameObservation,
-    StatementCandidate,
-    TrustedCaptureContext,
     TrustedReadContext,
 )
 
@@ -95,16 +93,6 @@ class HistoryIdentityEngine(IdentityEngine):
             ' SELECT c.contact_id FROM contacts c JOIN members m ON c.merged_into=m.contact_id)'
             ' SELECT contact_id FROM members ORDER BY contact_id', (terminal,)))
 
-    def person_ids_for_query(self, person_ids: tuple[str, ...], roles: tuple[str, ...]) -> tuple[str, ...]:
-        canonical = self.canonical_ids(person_ids)
-        if not roles:
-            return canonical
-        rows = self._store.query('SELECT DISTINCT person_id FROM knowledge_statement_people'
-                                 ' WHERE status=\'active\' AND role IN (SELECT value FROM json_each(?))',
-                                 (json.dumps(roles),))
-        allowed = {self.queries.terminal(row['person_id']) for row in rows}
-        return tuple(person for person in canonical if person in allowed)
-
     def _binding(self, row: dict[str, Any]) -> IdentifierBinding | None:
         owner = self.queries.terminal(row['contact_id'])
         if owner is None or row['kind'] not in ('pn_jid', 'lid') or row['strength'] != 'strong':
@@ -147,9 +135,6 @@ class HistoryIdentityEngine(IdentityEngine):
         bindings = [binding for binding in self.active_bindings_of(resolution.person_id)
                     if binding.identifier.value == identifier.value]
         return bindings[0] if len(bindings) == 1 else None
-
-    def binding_by_id(self, binding_id: str) -> IdentifierBinding | None:
-        return None
 
     def resolve_identifier(self, identifier: Identifier, *, at_ms: int | None = None) -> EndpointResolution:
         ident = classify(identifier.value)
@@ -207,9 +192,6 @@ class HistoryIdentityEngine(IdentityEngine):
     def aliases_of_many(self, person_ids: tuple[str, ...]) -> dict[str, tuple[NameObservation, ...]]:
         return {person: self.aliases_of(person) for person in person_ids}
 
-    def alias_by_id(self, alias_id: int) -> NameObservation | None:
-        return None
-
 
     def eligible_people_for_context(self, context: TrustedReadContext, *,
                                     limit: int = 200) -> tuple[tuple[str, str | None], ...]:
@@ -225,21 +207,6 @@ class HistoryIdentityEngine(IdentityEngine):
             if owner:
                 out[owner] = self.display_name(owner, context=context)
         return tuple(out.items())[:limit]
-
-    def eligible_people_for_source(self, candidate: StatementCandidate,
-                                   context: TrustedCaptureContext) -> tuple[str, ...]:
-        out = set()
-        for source in candidate.sources:
-            if not self._authority.verify_source(source):
-                continue
-            audience = self._authority.evidence_audience(source, basis=context.capture_basis)
-            principals = {source.author_principal} | set(audience.members if audience else ())
-            for principal in principals:
-                value = principal_identifier(principal)
-                owner = self.queries.resolve_identifier(value, at_ms=source.occurred_at_ms, time_basis='native') if value else None
-                if owner:
-                    out.add(owner)
-        return tuple(sorted(out))
 
     def owners_of_identifier_value(self, value: str, *, channel: str | None = None) -> tuple[str, ...]:
         if channel not in (None, 'whatsapp'):

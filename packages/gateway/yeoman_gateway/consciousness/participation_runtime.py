@@ -185,15 +185,6 @@ class ParticipationRuntime:
     def activation_epoch(self) -> int:
         return self._activation_epoch
 
-    def set_activation_epoch(self, epoch: int) -> None:
-        self._activation_epoch = int(epoch)
-
-    def set_activation_provider(
-        self, provider: Callable[[str, str], object | None] | None
-    ) -> None:
-        """Replace the synchronous activation source used before each offer."""
-        self._activation_provider = provider
-
     def current_activation(self, channel: str, chat_id: str) -> object | None:
         """Return the caller-owned current snapshot, if one was configured."""
         if self._activation_provider is None:

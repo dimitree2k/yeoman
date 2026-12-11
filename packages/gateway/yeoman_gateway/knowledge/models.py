@@ -216,8 +216,6 @@ ERROR_CODES: Final[tuple[str, ...]] = (
     "schema_incompatible",
 )
 
-NAME_SOURCES: Final[tuple[str, ...]] = ("owner_confirmed", "self_reported", "observed")
-
 #: Binding lifecycle.  ``ended`` keeps the proven past period readable; only ``active``
 #: authorizes current delivery and current person roles.
 BINDING_STATUSES: Final[tuple[str, ...]] = ("active", "ended", "conflict", "withheld")
@@ -292,7 +290,6 @@ MAX_PEOPLE_PER_STATEMENT: Final[int] = 64
 MAX_SOURCES_PER_STATEMENT: Final[int] = 32
 MIN_RECALL_LIMIT: Final[int] = 1
 MAX_RECALL_LIMIT: Final[int] = 50
-MAX_PAGE_LIMIT: Final[int] = 100
 
 _IDENTIFIER_KINDS: Final[frozenset[str]] = frozenset(
     {
@@ -344,12 +341,6 @@ def _require_id(value: object, field_name: str) -> str:
     if _CONTROL_CHARS.search(text):
         raise ValidationError(f"{field_name} contains control characters")
     return text
-
-
-def _optional_id(value: object, field_name: str) -> str | None:
-    if value is None:
-        return None
-    return _require_id(value, field_name)
 
 
 def validate_name(value: object, field_name: str = "name") -> str:

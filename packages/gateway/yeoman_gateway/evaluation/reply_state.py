@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from yeoman_gateway.agent.untrusted import wrap_external_content
-from yeoman_gateway.trends.scorer import _json_object
+from yeoman_gateway.response_json import extract_json
 
 REPLY_STRATA: tuple[str, ...] = ("addressed-answered", "addressed-unanswered")
 WRITER_STRATA: tuple[str, ...] = ("comment-delivered", "comment-failed")
@@ -354,7 +354,7 @@ def repair_messages(
 
 def parse_grade(raw: str) -> GradeResult:
     """Validate one grader answer; anything outside the schema is rejected."""
-    payload = _json_object(str(raw or ""))
+    payload = extract_json(str(raw or ""))
     if not isinstance(payload, Mapping):
         raise GraderParseError("not_json_object")
     preference = payload.get("preference")

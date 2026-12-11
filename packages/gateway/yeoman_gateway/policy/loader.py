@@ -23,7 +23,30 @@ def load_policy(path: Path | None = None) -> PolicyConfig:
         data = json.load(f)
     if isinstance(data, dict):
         data.pop("memoryNotes", None)
+        _drop_retired_chat_keys(data)
     return PolicyConfig.model_validate(data)
+
+
+# Chat settings that were removed. The policy schema rejects unknown keys, and
+# an older policy.json still carries these in its defaults and chat overrides.
+_RETIRED_CHAT_KEYS = ("trends",)
+
+
+def _drop_retired_chat_keys(data: dict[str, object]) -> None:
+    sections: list[object] = [data.get("defaults")]
+    channels = data.get("channels")
+    if isinstance(channels, dict):
+        for channel in channels.values():
+            if not isinstance(channel, dict):
+                continue
+            sections.append(channel.get("default"))
+            chats = channel.get("chats")
+            if isinstance(chats, dict):
+                sections.extend(chats.values())
+    for section in sections:
+        if isinstance(section, dict):
+            for key in _RETIRED_CHAT_KEYS:
+                section.pop(key, None)
 
 
 def save_policy(policy: PolicyConfig, path: Path | None = None) -> None:

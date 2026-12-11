@@ -5,9 +5,8 @@ import json
 from dataclasses import fields
 from datetime import UTC, datetime
 
-from yeoman_gateway.core.models import ArchivedMessage, InboundEvent
+from yeoman_gateway.core.models import ArchivedMessage
 from yeoman_gateway.core.ports import ReplyArchivePort
-from yeoman_gateway.history.live import HistoryPaused
 from yeoman_gateway.history.queries import HistoryQueries, Row
 
 
@@ -37,9 +36,6 @@ class HistoryReplyArchiveAdapter(ReplyArchivePort):
     def __init__(self, queries: HistoryQueries):
         self.queries = queries
 
-    def record_inbound(self, event: InboundEvent) -> None:
-        raise HistoryPaused('history_archive_read_only')
-
     def lookup_message(self, channel: str, chat_id: str, message_id: str) -> ArchivedMessage | None:
         row = self.row(channel, chat_id, message_id)
         return self._typed(row) if row else None
@@ -53,10 +49,6 @@ class HistoryReplyArchiveAdapter(ReplyArchivePort):
             if row is None or row['chat_id'] != chat_id:
                 return None
         return archive_row(self.queries, row)
-
-    def lookup_message_any_chat(self, channel: str, message_id: str, *, preferred_chat_id: str | None = None) -> ArchivedMessage | None:
-        # A native ID alone carries no permission to read another chat.
-        return self.lookup_message(channel, preferred_chat_id, message_id) if preferred_chat_id else None
 
     def lookup_messages_before(self, channel: str, chat_id: str, anchor_message_id: str, *, limit: int) -> list[ArchivedMessage]:
         anchor = self.row(channel, chat_id, anchor_message_id)

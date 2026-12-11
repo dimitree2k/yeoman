@@ -9,8 +9,6 @@ from yeoman_shared.config.schema import (
     Config,
     ConsciousnessConfig,
     IpcConfig,
-    WebhooksConfig,
-    WebhookSourceConfig,
 )
 from yeoman_shared.utils.helpers import get_run_path
 
@@ -18,29 +16,37 @@ from yeoman_shared.utils.helpers import get_run_path
 def test_ipc_config_defaults() -> None:
     cfg = IpcConfig()
     assert cfg.gateway_socket_path == "~/.yeoman/run/gateway.sock"
-    assert cfg.overseer_socket_path == "~/.yeoman/run/overseer.sock"
     assert cfg.command_rate_limit == 10
 
 
-def test_webhooks_config_disabled_by_default() -> None:
-    cfg = WebhooksConfig()
-    assert cfg.enabled is False
-    assert cfg.sources == {}
+def test_config_has_ipc() -> None:
+    assert isinstance(Config().ipc, IpcConfig)
 
 
-def test_webhook_source_config() -> None:
-    src = WebhookSourceConfig(
-        secret_env="GITHUB_WEBHOOK_SECRET",
-        deliver_to={"channel": "whatsapp", "chat_id": "owner"},
+def test_loading_config_ignores_legacy_webhooks(tmp_path) -> None:
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "configVersion": 3,
+                "gateway": {"port": 18791},
+                "webhooks": {
+                    "enabled": True,
+                    "sources": {
+                        "github": {
+                            "secret_env": "TEST_WEBHOOK_KEY",
+                            "deliver_to": {"channel": "whatsapp", "chat_id": "test"},
+                        },
+                    },
+                },
+            }
+        )
     )
-    assert src.rate_limit == 30
-    assert src.allowed_events is None  # None = allow all
 
+    loaded = load_config(config_path)
 
-def test_config_has_ipc_and_webhooks() -> None:
-    cfg = Config()
-    assert isinstance(cfg.ipc, IpcConfig)
-    assert isinstance(cfg.webhooks, WebhooksConfig)
+    assert loaded.gateway.port == 18791
+    assert "webhooks" not in loaded.model_dump()
 
 
 def test_legacy_bridge_runtime_is_folded_into_channel_config() -> None:

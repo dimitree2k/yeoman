@@ -263,19 +263,6 @@ def _decode_ids(raw: object) -> list[str]:
     return [str(item) for item in parsed]
 
 
-def _cosine_similarity(a: list[float], b: list[float]) -> float:
-    dot = 0.0
-    norm_a = 0.0
-    norm_b = 0.0
-    for x, y in zip(a, b, strict=False):
-        dot += x * y
-        norm_a += x * x
-        norm_b += y * y
-    if norm_a <= 0.0 or norm_b <= 0.0:
-        return 0.0
-    return dot / ((norm_a**0.5) * (norm_b**0.5))
-
-
 
 _SIGN_TRANSLATION = b"0" * 128 + b"1" * 128
 _SIGN_BYTE = 3 if sys.byteorder == "little" else 0

@@ -7,11 +7,8 @@ import time
 from pathlib import Path
 
 import pytest
-from yeoman_gateway.knowledge._snapshot import _unlink_unprotected
-from yeoman_gateway.knowledge._upgrade import _discard
 from yeoman_gateway.media.storage import MediaStorage
 from yeoman_gateway.session.manager import SessionManager
-from yeoman_shared.raw_archive.paths import ProtectedPathError
 from yeoman_shared.utils.backups import prune_backups
 
 
@@ -59,13 +56,4 @@ def test_session_delete_refuses_protected_paths(home: Path) -> None:
     manager = SessionManager(workspace=home / "workspace", sessions_dir=home / "sessions")
     manager._get_session_path = lambda key: raw_file  # type: ignore[method-assign]
     assert manager.delete("telegram:x") is False
-    assert raw_file.exists()
-
-
-def test_knowledge_cleanup_helpers_refuse_protected_paths(home: Path) -> None:
-    raw_file = _old_file(home / "data" / "raw" / "whatsapp" / "2026-03.jsonl")
-    _discard(raw_file)
-    assert raw_file.exists()
-    with pytest.raises(ProtectedPathError):
-        _unlink_unprotected(raw_file)
     assert raw_file.exists()

@@ -41,7 +41,6 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from yeoman_gateway.knowledge._store import KnowledgeStore
 
 #: Job kind recorded in the existing ``knowledge_jobs`` table.
-EPISODE_JOB_KIND = "episode_consolidation"
 
 #: Version of the deterministic default consolidation.  A real model summarizer reports
 #: its own values, and both are stored on the episode so a derivation stays attributable.

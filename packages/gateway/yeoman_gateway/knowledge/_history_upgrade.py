@@ -14,7 +14,6 @@ from yeoman_shared.raw_archive.paths import is_protected
 
 from yeoman_gateway.knowledge._store import _CORE_SCHEMA
 
-HISTORY_SCHEMA_VERSION = 3
 FROZEN_IDENTITY_TABLES = (
     'contacts', 'contact_identifiers', 'contact_aliases', 'contact_fields',
     'knowledge_identifier_bindings', 'knowledge_identity_redirects', 'knowledge_identity_ops',

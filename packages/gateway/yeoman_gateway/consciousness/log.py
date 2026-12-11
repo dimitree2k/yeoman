@@ -27,25 +27,6 @@ from yeoman_shared.utils.helpers import ensure_dir
 
 #: Proposal lifecycle states owned by this ledger. They do not replace the
 #: processing effect-store enums; they describe the participation proposal.
-PROPOSAL_STATES: tuple[str, ...] = (
-    "proposed",
-    "decided_silence",
-    "decision_failed",
-    "approved_to_generate",
-    "generated",
-    "awaiting_approval",
-    "queued_for_approval",
-    "approved",
-    "denied",
-    "expired",
-    "cancelled",
-    "rejected",
-    "submitted",
-    "transport_accepted",
-    "delivered",
-    "delivery_unknown",
-    "failed",
-)
 
 #: A budget hold is a lease, separate from permanent delivery evidence.
 DELIVERY_RESERVATION_TTL_MS = 10 * 60_000
@@ -1144,32 +1125,6 @@ class SpeakupLog:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def next_chat_revision_sync(self, *, channel: str, chat_id: str) -> int:
-        """Monotonic per-chat revision for a new trigger (never a wall-clock value).
-
-        The revision is derived from the durable identity of what has already been
-        recorded for the chat, so a restart cannot hand out a smaller number and a
-        clock change cannot invent a newer revision.
-        """
-        with self._write() as conn:
-            row = conn.execute(
-                """
-                SELECT COUNT(*) AS c FROM source_claims
-                WHERE channel = ? AND chat_id = ? AND lane = 'production'
-                """,
-                (str(channel), str(chat_id)),
-            ).fetchone()
-            claims = int(row["c"] if row else 0)
-            disposition_row = conn.execute(
-                """
-                SELECT COALESCE(MAX(observed_revision), 0) AS r FROM opportunity_dispositions
-                WHERE channel = ? AND chat_id = ?
-                """,
-                (str(channel), str(chat_id)),
-            ).fetchone()
-            considered = int(disposition_row["r"] if disposition_row else 0)
-        return max(claims, considered) + 1
-
     def next_source_revision_sync(self, *, channel: str, chat_id: str) -> int:
         """Atomically advance and return the durable per-chat source revision.
 
@@ -1306,23 +1261,6 @@ class SpeakupLog:
         material = tuple(str(row["source_event_id"]) for row in rows)
         revision = max((int(row["revision"]) for row in rows), default=considered)
         return material, revision
-
-    def trend_posts_since(self, channel: str, chat_id: str, since_ms: int) -> int:
-        """Comments sent for opportunities that carried an offered trend card.
-
-        Conservative for the daily trend cap: a sent comment on a mixed opportunity
-        counts even when it answered a chat message instead of posting the card.
-        """
-        with self._lock:
-            row = self._conn.execute(
-                """
-                SELECT COUNT(*) AS posts FROM opportunity_dispositions
-                WHERE channel = ? AND chat_id = ? AND disposition = 'comment_sent'
-                  AND created_at_ms >= ? AND source_ids_json LIKE '%"trend:%'
-                """,
-                (str(channel), str(chat_id), int(since_ms)),
-            ).fetchone()
-        return int(row["posts"] if row is not None else 0)
 
     def mark_material_considered_sync(
         self,
@@ -1702,23 +1640,6 @@ class SpeakupLog:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    async def release_source_claims(
-        self, *, channel: str, chat_id: str, owner: str | None = None
-    ) -> int:
-        """Drop claims for rollback preparation. Never used to replay old sources."""
-        with self._write() as conn:
-            if owner is None:
-                cursor = conn.execute(
-                    "DELETE FROM source_claims WHERE channel = ? AND chat_id = ?",
-                    (str(channel), str(chat_id)),
-                )
-            else:
-                cursor = conn.execute(
-                    "DELETE FROM source_claims WHERE channel = ? AND chat_id = ? AND owner = ?",
-                    (str(channel), str(chat_id), str(owner)),
-                )
-        return int(cursor.rowcount or 0)
-
     async def record_approval_claim(
         self,
         proposal_id: str,
@@ -2095,56 +2016,6 @@ class SpeakupLog:
             ).fetchone()
         return dict(row) if row is not None else None
 
-    async def record_delivery(
-        self,
-        *,
-        effect_id: str,
-        state: str,
-        provider_message_id: str | None,
-        now_ms: int,
-        evidence_kind: str,
-        evidence_ref: str,
-    ) -> bool:
-        """Single entry point for one evidenced delivery transition, keyed by effect id.
-
-        This is the interface named by the implementation plan; the richer
-        ``project_*`` methods are the projections it dispatches to. It refuses to
-        guess: the evidence kind decides which state is admissible, so a provider
-        message id can never be promoted to ``delivered``.
-        """
-        row = self._delivery_row_for_effect(effect_id)
-        if row is None:
-            raise ValueError(f"no reservation for effect {effect_id}")
-        proposal_id = str(row["proposal_id"])
-        if state == "transport_accepted":
-            await self.project_transport_accepted(
-                proposal_id,
-                effect_id=str(effect_id),
-                provider_message_id=provider_message_id,
-                evidence_kind=evidence_kind,
-                evidence_ref=evidence_ref,
-                now_ms=now_ms,
-            )
-            return True
-        if state == "delivered":
-            return await self.project_recipient_delivery(
-                proposal_id,
-                effect_id=str(effect_id),
-                provider_message_id=provider_message_id,
-                evidence_kind=evidence_kind,
-                evidence_ref=evidence_ref,
-                now_ms=now_ms,
-            )
-        if state == "failed":
-            return await self.release_delivery(
-                proposal_id,
-                effect_id=str(effect_id),
-                state="failed",
-                reason=evidence_ref or evidence_kind,
-                now_ms=now_ms,
-            )
-        raise ValueError(f"unsupported delivery state: {state}")
-
     def _delivery_row_for_effect(self, effect_id: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
@@ -2303,20 +2174,6 @@ class SpeakupLog:
                 (str(opportunity_id),),
             ).fetchone()
         return dict(row) if row is not None else None
-
-    async def highest_considered_revision(
-        self, *, channel: str, chat_id: str, lane: str = "production"
-    ) -> int:
-        column = self._considered_column(lane)
-        with self._lock:
-            row = self._conn.execute(
-                f"""
-                SELECT COALESCE({column}, 0) AS r FROM chat_revisions
-                WHERE channel = ? AND chat_id = ?
-                """,
-                (str(channel), str(chat_id)),
-            ).fetchone()
-        return int(row["r"]) if row is not None and row["r"] is not None else 0
 
     def highest_considered_revision_sync(
         self, *, channel: str, chat_id: str, lane: str = "production"
@@ -2518,35 +2375,6 @@ class SpeakupLog:
         )
         return entry_id
 
-    async def record_sent(
-        self,
-        *,
-        proposal_id: str,
-        channel: str,
-        chat_id: str,
-        action_type: str,
-        profile: str,
-        message: str,
-        trigger: str,
-        context_snapshot: dict[str, object],
-        now: float | None = None,
-    ) -> None:
-        ts = float(now if now is not None else time.time())
-        self._insert(
-            entry_id=proposal_id,
-            created_at=ts,
-            committed_at=ts,
-            channel=channel,
-            chat_id=chat_id,
-            action_type=action_type,
-            profile=profile,
-            message=message,
-            status="sent",
-            trigger=trigger,
-            context_snapshot=context_snapshot,
-            replace=True,
-        )
-
     async def mark_sent(self, proposal_id: str, *, now: float | None = None) -> None:
         ts = float(now if now is not None else time.time())
         with self._lock:
@@ -2586,21 +2414,6 @@ class SpeakupLog:
 
     async def mark_rejected(self, proposal_id: str, *, reason: str) -> None:
         await self.mark_status(proposal_id, status="rejected", reason=reason)
-
-    async def mark_outcome(
-        self,
-        proposal_id: str,
-        *,
-        outcome: str,
-        now: float | None = None,
-    ) -> None:
-        ts = float(now if now is not None else time.time())
-        with self._lock:
-            self._conn.execute(
-                "UPDATE speakups SET outcome = ?, outcome_classified_at = ? WHERE id = ?",
-                (outcome, ts, proposal_id),
-            )
-            self._conn.commit()
 
     async def record_silent_pass(
         self,
@@ -2727,97 +2540,6 @@ class SpeakupLog:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    async def pending_outcome_rows(self, *, before: float, limit: int = 20) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT *
-                FROM speakups
-                WHERE status = 'sent'
-                  AND committed_at IS NOT NULL
-                  AND committed_at <= ?
-                  AND outcome IS NULL
-                ORDER BY committed_at ASC
-                LIMIT ?
-                """,
-                (float(before), max(1, min(int(limit), 100))),
-            ).fetchall()
-        return [dict(row) for row in rows]
-
-    async def outcome_samples(
-        self,
-        *,
-        channel: str,
-        chat_id: str,
-        limit: int = 50,
-    ) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT *
-                FROM speakups
-                WHERE channel = ?
-                  AND chat_id = ?
-                  AND status = 'sent'
-                  AND outcome IS NOT NULL
-                ORDER BY committed_at DESC, created_at DESC
-                LIMIT ?
-                """,
-                (channel, chat_id, max(1, min(int(limit), 200))),
-            ).fetchall()
-        return [dict(row) for row in rows]
-
-    async def outcome_sample_chats(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT channel, chat_id, MAX(COALESCE(committed_at, created_at)) AS latest_at
-                FROM speakups
-                WHERE status = 'sent'
-                  AND outcome IS NOT NULL
-                GROUP BY channel, chat_id
-                ORDER BY latest_at DESC
-                LIMIT ?
-                """,
-                (max(1, min(int(limit), 200)),),
-            ).fetchall()
-        return [dict(row) for row in rows]
-
-    async def learning_summary(self, *, channel: str, chat_id: str) -> dict[str, Any]:
-        """Return compact learning counters for one chat without exposing raw messages."""
-        with self._lock:
-            sent = self._conn.execute(
-                """
-                SELECT COUNT(*) AS c
-                FROM speakups
-                WHERE channel = ? AND chat_id = ? AND status = 'sent'
-                """,
-                (channel, chat_id),
-            ).fetchone()
-            labeled = self._conn.execute(
-                """
-                SELECT COUNT(*) AS c
-                FROM speakups
-                WHERE channel = ? AND chat_id = ? AND outcome IS NOT NULL
-                """,
-                (channel, chat_id),
-            ).fetchone()
-            outcomes = self._conn.execute(
-                """
-                SELECT outcome, COUNT(*) AS c
-                FROM speakups
-                WHERE channel = ? AND chat_id = ? AND outcome IS NOT NULL
-                GROUP BY outcome
-                ORDER BY outcome
-                """,
-                (channel, chat_id),
-            ).fetchall()
-        return {
-            "sent_speakups": int(sent["c"] if sent else 0),
-            "labeled_outcomes": int(labeled["c"] if labeled else 0),
-            "outcomes": {str(row["outcome"]): int(row["c"]) for row in outcomes},
-        }
-
     def _insert(
         self,
         *,
@@ -2832,13 +2554,11 @@ class SpeakupLog:
         status: str,
         trigger: str,
         context_snapshot: dict[str, object],
-        replace: bool = False,
     ) -> None:
-        sql = "INSERT OR REPLACE" if replace else "INSERT"
         with self._lock:
             self._conn.execute(
-                f"""
-                {sql} INTO speakups (
+                """
+                INSERT INTO speakups (
                     id, created_at, committed_at, channel, chat_id, action_type,
                     profile, message, status, trigger, context_snapshot_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

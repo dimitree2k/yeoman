@@ -9,7 +9,7 @@ import unicodedata
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
-from yeoman_gateway.knowledge import EvidenceAudience
+from yeoman_gateway.history.audience import EvidenceAudience
 from yeoman_gateway.policy.identity import canonical_user_id
 
 from .ids import classify

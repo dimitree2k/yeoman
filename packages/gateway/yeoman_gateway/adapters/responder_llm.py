@@ -86,7 +86,6 @@ from yeoman_gateway.reply_budget import (
     shorten_reply_messages,
 )
 from yeoman_gateway.session.manager import SessionManager
-from yeoman_gateway.trends.seeds import is_trend_source
 
 if TYPE_CHECKING:
     from yeoman_shared.config.schema import ExecToolConfig, WebToolsConfig
@@ -1350,10 +1349,6 @@ class LLMResponder(ResponderPort):
 
         return ManagedOutboundDispatcher(router=router, bus=self.bus)
 
-    def set_effect_router(self, router: object | None) -> None:
-        """Attach (or detach) the new-mode effect router for tool producers."""
-        self._effect_router = router
-
     def _voice_send_governance_error(self, request: VoiceSendRequest) -> str | None:
         """Enforce projected current-roster membership and the rolling daily quota."""
         from yeoman_gateway.history.ids import classify
@@ -2042,12 +2037,6 @@ class LLMResponder(ResponderPort):
         """Return the model string for a named profile, or None if unresolvable."""
         profile = self._profile_for_name(profile_name)
         return str(getattr(profile, "model", "") or "").strip() or None
-
-    def _reasoning_for_profile(self, profile_name: str | None) -> dict[str, object] | None:
-        """Return the reasoning config for a named profile, or None."""
-        profile = self._profile_for_name(profile_name)
-        reasoning = getattr(profile, "reasoning", None)
-        return reasoning if isinstance(reasoning, dict) else None
 
     def _provider_for_profile(self, profile: object | None) -> LLMProvider | None:
         if self._routed_provider_factory is None or profile is None:
@@ -4236,8 +4225,7 @@ class LLMResponder(ResponderPort):
                 channel=str(getattr(admission, "channel", "")),
                 chat_id=str(getattr(admission, "chat_id", "")),
                 content=str(content),
-                # A trend card is posted as a new message; it quotes nobody.
-                reply_to=None if is_trend_source(target) else target or None,
+                reply_to=target or None,
                 effect_id=str(effect_id),
                 require_managed=True,
                 admission=admission,

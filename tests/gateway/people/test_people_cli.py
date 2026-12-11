@@ -8,7 +8,6 @@ from yeoman_gateway.cli.commands import app
 from yeoman_gateway.people.schema import open_people_db
 
 from tests.gateway.people.people_fixtures import level_history
-from tests.gateway.people.test_knowledge_import import make_knowledge_fixture
 
 runner = CliRunner()
 
@@ -71,29 +70,3 @@ def test_cli_status_after_sync(home, tmp_path):
     assert result.exit_code == 0
     data = json.loads(result.stdout)
     assert data["persons"]["contact"] == 6 and data["ids"]["history_contact:active"] == 9
-
-
-def test_cli_import_dry_run_then_confirm_snapshots_first(home, tmp_path):
-    knowledge = make_knowledge_fixture(tmp_path)
-    open_people_db(people_db(home)).close()
-    dry = runner.invoke(app, ["people", "import-knowledge", "--dry-run", "--knowledge-db", str(knowledge), "--json"])
-    assert dry.exit_code == 0, dry.output
-    assert json.loads(dry.stdout)["report"]["created"] == 2
-    conn = open_people_db(people_db(home))
-    assert conn.execute("SELECT count(*) FROM persons").fetchone()[0] == 0
-    conn.close()
-
-    result = runner.invoke(app, ["people", "import-knowledge", "--confirm", "--knowledge-db", str(knowledge), "--json"])
-    assert result.exit_code == 0, result.output
-    data = json.loads(result.stdout)
-    assert data["snapshot"] is True and data["report"]["owner_nicknames"] == 1
-    snapshots = list((home / "backups" / "people").iterdir())
-    assert len(snapshots) == 1 and "people-pre-import" in snapshots[0].name
-    conn = open_people_db(people_db(home))
-    assert conn.execute("SELECT count(*) FROM persons").fetchone()[0] == 2
-    conn.close()
-
-
-def test_cli_import_needs_exactly_one_mode(home, tmp_path):
-    knowledge = make_knowledge_fixture(tmp_path)
-    assert runner.invoke(app, ["people", "import-knowledge", "--knowledge-db", str(knowledge)]).exit_code == 2

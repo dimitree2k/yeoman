@@ -33,17 +33,6 @@ class MessageTool(Tool):
         self._default_channel = channel
         self._default_chat_id = chat_id
 
-    def set_send_callback(self, callback: Callable[[OutboundMessage], Awaitable[None]]) -> None:
-        """Set the callback for sending messages."""
-        self._send_callback = callback
-
-    def set_group_resolver(
-        self,
-        resolver: Callable[[str], tuple[str | None, str | None]] | None,
-    ) -> None:
-        """Set optional WhatsApp group resolver used by `group` parameter."""
-        self._group_resolver = resolver
-
     @property
     def name(self) -> str:
         return "message"

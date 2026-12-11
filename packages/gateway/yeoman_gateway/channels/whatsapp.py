@@ -2570,14 +2570,6 @@ class WhatsAppChannel(BaseChannel):
         if direct_publish is not None:
             await direct_publish
 
-    def _on_inbound_task_done(self, task: asyncio.Task[None]) -> None:
-        self._inbound_tasks.discard(task)
-        if task.cancelled():
-            return
-        exc = task.exception()
-        if exc is not None:
-            logger.error(f"WhatsApp inbound task failed: {exc}")
-
     @staticmethod
     def _debounce_event_bytes(event: InboundEvent) -> int:
         # ``repr`` includes every slotted field, including relation/media

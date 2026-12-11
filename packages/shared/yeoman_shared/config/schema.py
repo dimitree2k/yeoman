@@ -153,7 +153,6 @@ class WhatsAppConfig(BaseModel):
     debounce_media_ms: int = 500
     read_receipts: bool = True
     accept_from_me: bool = False
-    media_max_mb: int = 50
     max_dedupe_entries: int = 5000
     max_debounce_buckets: int = 2000
     reconnect_initial_ms: int = 1000
@@ -250,7 +249,6 @@ class AgentDefaults(BaseModel):
     workspace: str = "~/.yeoman/workspace"
     model: str = "anthropic/claude-opus-4-5"
     max_tool_iterations: int = 20
-    timing_logs_enabled: bool = False
     subagent_model: str | None = Field(default=None, alias="subagentModel")
 
     @property
@@ -283,13 +281,6 @@ class ElevenLabsProviderConfig(ProviderConfig):
 
     voice_id: str | None = Field(default=None, alias="voiceId")
     model_id: str | None = Field(default=None, alias="modelId")
-
-
-def _get_provider_names() -> list[str]:
-    """Get provider names from registry."""
-    from yeoman_gateway.providers.registry import PROVIDERS
-
-    return [spec.name for spec in PROVIDERS]
 
 
 class ProvidersConfig(BaseModel):
@@ -614,7 +605,6 @@ class IpcConfig(BaseModel):
     """Inter-process communication configuration."""
 
     gateway_socket_path: str = "~/.yeoman/run/gateway.sock"
-    overseer_socket_path: str = "~/.yeoman/run/overseer.sock"
     command_rate_limit: int = 10  # max commands per second
 
     @property
@@ -623,65 +613,12 @@ class IpcConfig(BaseModel):
 
         return resolve_config_path(self, "gateway_socket_path")
 
-    @property
-    def resolved_overseer_socket_path(self) -> Path:
-        from yeoman_shared.utils.helpers import resolve_config_path
-
-        return resolve_config_path(self, "overseer_socket_path")
-
-
-class WebhookSourceConfig(BaseModel):
-    """Configuration for a single webhook source."""
-
-    secret_env: str  # env var name holding HMAC secret
-    deliver_to: dict[str, str]  # {"channel": "whatsapp", "chat_id": "..."}
-    allowed_events: list[str] | None = None  # None = allow all, [] = block all
-    rate_limit: int = 30  # requests per minute
-
-
-class WebhooksConfig(BaseModel):
-    """Webhook ingestion configuration."""
-
-    enabled: bool = False
-    sources: dict[str, WebhookSourceConfig] = Field(default_factory=dict)
-
 
 class BusConfig(BaseModel):
     """Message bus configuration."""
 
     inbound_maxsize: int = 2000
     outbound_maxsize: int = 2000
-    event_maxsize: int = 100
-
-
-class TrendsConfig(BaseModel):
-    """Collector for fresh, funny or absurd topics that speak-ups may later use."""
-
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
-    enabled: bool = False
-    interval_minutes: int = Field(default=180, alias="intervalMinutes", ge=15)
-    # Sources: Google's trending searches for one country, and news feeds (RSS or Atom).
-    # Each story from any source is scored like a trending topic.
-    google_trends: bool = Field(default=True, alias="googleTrends")
-    google_trends_geo: str = Field(default="DE", alias="googleTrendsGeo")
-    rss_feeds: list[str] = Field(
-        default_factory=lambda: ["https://www.reddit.com/r/popular/hot/.rss?geo_filter=DE"],
-        alias="rssFeeds",
-    )
-    language: str = "de"
-    min_score: int = Field(default=7, alias="minScore", ge=0, le=10)
-    card_ttl_hours: int = Field(default=24, alias="cardTtlHours", ge=1)
-    read_articles: bool = Field(default=True, alias="readArticles")
-    max_article_age_hours: int = Field(default=48, alias="maxArticleAgeHours", ge=1)
-    max_items_per_run: int = Field(default=40, alias="maxItemsPerRun", ge=1, le=80)
-    route: str = "trends.score"
-    # When groups with a trends block may get a card (local time, end exclusive).
-    post_from: str = Field(default="07:00", alias="postFrom", pattern=r"^\d{2}:\d{2}$")
-    post_until: str = Field(default="23:00", alias="postUntil", pattern=r"^\d{2}:\d{2}$")
-    max_posts_per_day: int = Field(default=1, alias="maxPostsPerDay", ge=0, le=10)
-    # A group silent this long gets a card offer even without a lull before it.
-    idle_hours: float = Field(default=2.0, alias="idleHours", gt=0)
 
 
 class ConsciousnessConfig(BaseModel):
@@ -776,7 +713,6 @@ class ProcessingThreadsConfig(BaseModel):
         default=2.5, alias="semanticReopenTimeoutSeconds", gt=0
     )
     max_generations_global: int = Field(default=1, ge=1, le=2)
-    max_generations_per_thread: int = Field(default=1, ge=1, le=2)
 
 
 class ProcessingDeadlinesConfig(BaseModel):
@@ -823,27 +759,6 @@ class ProcessingReconciliationConfig(BaseModel):
         return self
 
 
-class ProcessingExtractionConfig(BaseModel):
-    """Async shared-memory extraction trigger (spec R09)."""
-
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
-
-    idle_seconds: int = Field(default=60, ge=1)
-    max_delay_seconds: int = Field(default=300, ge=1)
-    #: IANA timezone for resolving relative dates in extracted facts. A name, not an
-    #: offset: CET and CEST differ by an hour, and a fixed offset would shift every
-    #: date by one hour twice a year.
-    timezone: str = "UTC"
-
-    @model_validator(mode="after")
-    def _validate_windows(self) -> "ProcessingExtractionConfig":
-        if self.max_delay_seconds < self.idle_seconds:
-            raise ValueError(
-                "processing.extraction.maxDelaySeconds must not be below idleSeconds"
-            )
-        return self
-
-
 class ProcessingAmbientConfig(BaseModel):
     """How often Arvid may join a conversation he was not addressed in.
 
@@ -870,7 +785,6 @@ class ProcessingRetentionConfig(BaseModel):
     journal_payload_days: int = Field(default=7, ge=0)
     lineage_metadata_days: int = Field(default=30, ge=0)
     unresolved_days: int = Field(default=90, ge=0)
-    shared_fact_days: int = Field(default=90, ge=0)
 
     @model_validator(mode="after")
     def _validate_windows(self) -> "ProcessingRetentionConfig":
@@ -1074,11 +988,8 @@ class ProcessingReceptionConfig(BaseModel):
     max_attempts: int = Field(default=2, alias="maxAttempts", ge=1, le=5)
     #: Weekly owner report and alerting.
     digest_hour: int = Field(default=5, alias="digestHour", ge=0, le=23)
-    alert_hour: int = Field(default=8, alias="alertHour", ge=0, le=23)
     alert_threshold: int = Field(default=3, alias="alertThreshold", ge=1, le=20)
     alert_window_hours: int = Field(default=24, alias="alertWindowHours", ge=1, le=168)
-    #: Sticker vision is deliberately not implemented; the switch stays off.
-    sticker_vision: bool = Field(default=False, alias="stickerVision")
     #: Reception self-tuning (per-chat ``receptionTuning``): stance-note thresholds.
     stance_window_days: int = Field(default=30, alias="stanceWindowDays", ge=1, le=365)
     stance_min_replies: int = Field(default=3, alias="stanceMinReplies", ge=1, le=100)
@@ -1106,7 +1017,6 @@ class ProcessingReceptionConfig(BaseModel):
     )
     #: Lessons proposer and trial week.
     lessons_route: str = Field(default="reception.lessons", alias="lessonsRoute")
-    lessons_approval: Literal["owner"] = Field(default="owner", alias="lessonsApproval")
     lessons_trial_days: int = Field(default=7, alias="lessonsTrialDays", ge=1, le=28)
     #: Rollback margin in annoyed+hostile labels per 100 outputs, and output growth.
     lessons_negative_margin: float = Field(
@@ -1266,7 +1176,6 @@ class ProcessingConfig(BaseModel):
     reconciliation: ProcessingReconciliationConfig = Field(
         default_factory=ProcessingReconciliationConfig
     )
-    extraction: ProcessingExtractionConfig = Field(default_factory=ProcessingExtractionConfig)
     retention: ProcessingRetentionConfig = Field(default_factory=ProcessingRetentionConfig)
 
     @field_validator("reaction_emojis")
@@ -1401,9 +1310,7 @@ class Config(BaseSettings):
     knowledge: KnowledgeConfig = Field(default_factory=KnowledgeConfig)
     bus: BusConfig = Field(default_factory=BusConfig)
     ipc: IpcConfig = Field(default_factory=IpcConfig)
-    webhooks: WebhooksConfig = Field(default_factory=WebhooksConfig)
     consciousness: ConsciousnessConfig = Field(default_factory=ConsciousnessConfig)
-    trends: TrendsConfig = Field(default_factory=TrendsConfig)
     processing: ProcessingConfig = Field(default_factory=ProcessingConfig)
     raw: RawArchiveConfig = Field(default_factory=RawArchiveConfig)
 
@@ -1461,33 +1368,4 @@ class Config(BaseSettings):
             p = getattr(self.providers, spec.name, None)
             if p and _has_api_key(p, spec):
                 return p
-        return None
-
-    def get_api_key(self, model: str | None = None) -> str | None:
-        """Get API key for the given model. Falls back to first available key.
-        Checks config first, then env vars from ProviderSpec.env_key."""
-        import os
-
-        from yeoman_gateway.providers.registry import PROVIDERS
-
-        # Check if provider in config has a key
-        p = self.get_provider(model)
-        if p and p.api_key:
-            return p.api_key
-
-        # Fallback to env vars (check in registry order)
-        model_lower = (model or self.agents.defaults.model).lower()
-
-        for spec in PROVIDERS:
-            if any(kw in model_lower for kw in spec.keywords):
-                env_key = os.environ.get(spec.env_key)
-                if env_key:
-                    return env_key
-
-        # Fallback: any available key from env (gateways first)
-        for spec in PROVIDERS:
-            env_key = os.environ.get(spec.env_key)
-            if env_key:
-                return env_key
-
         return None
