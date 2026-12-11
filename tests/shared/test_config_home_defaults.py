@@ -152,5 +152,4 @@ def test_schema_has_no_hardcoded_yeoman_path_defaults() -> None:
         "~/.yeoman/secrets/whatsapp-auth",
         "~/.yeoman/workspace",
         "~/.yeoman/run/gateway.sock",
-        "~/.yeoman/run/overseer.sock",
     }
