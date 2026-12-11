@@ -52,7 +52,7 @@ async def test_admission_and_final_reply_do_not_share_pre_enrichment_snapshot():
         admission_ids.append(id(current_history_snapshot()))
         return SimpleNamespace(denied=True, reason='synthetic', decision=None)
     channel._processing_gate = SimpleNamespace(admit_async=admit)
-    event = SimpleNamespace(chat_jid='a@g.us', message_id='m')
+    event = SimpleNamespace(chat_jid='a@g.us', message_id='m', media_kind=None)
     await channel._ingest_inbound_event(event)
     assert admission_ids and admission_ids[0] != id(None)
     assert p.live_snapshot_count == 0

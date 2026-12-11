@@ -18,6 +18,14 @@ from yeoman_shared.utils.backups import backup_file
 CONFIG_VERSION = 3
 
 
+class ConfigLoadError(ValueError):
+    """config.json exists but cannot be parsed or validated.
+
+    Running on the default configuration instead would start without channels
+    and could later save those defaults over the real file, so this is fatal.
+    """
+
+
 def get_config_path() -> Path:
     """Get the default configuration file path."""
     return get_data_dir() / "config.json"
@@ -107,7 +115,7 @@ def _apply_env_overrides(config: Config) -> Config:
 
 
 def load_config(config_path: Path | None = None) -> Config:
-    """Load configuration from file or create default.
+    """Load configuration from file, or the defaults when no file exists.
 
     Loading order:
       1. Parse ~/.yeoman/.env and inject into os.environ (if not already set).
@@ -119,6 +127,9 @@ def load_config(config_path: Path | None = None) -> Config:
 
     Returns:
         Loaded configuration object.
+
+    Raises:
+        ConfigLoadError: config.json exists but is not valid JSON or fails validation.
     """
     _load_dotenv()
 
@@ -141,8 +152,7 @@ def load_config(config_path: Path | None = None) -> Config:
         except UnsupportedHistoryConfigError:
             raise
         except (json.JSONDecodeError, ValueError) as e:
-            print(f"Warning: Failed to load config from {path}: {e}")
-            print("Using default configuration.")
+            raise ConfigLoadError(f"Cannot load config from {path}: {e}") from e
 
     return _apply_env_overrides(Config())
 
