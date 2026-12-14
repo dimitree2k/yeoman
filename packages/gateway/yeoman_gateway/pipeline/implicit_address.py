@@ -243,6 +243,7 @@ class ImplicitBotAddressMiddleware:
             signals=signals,
             bot_text=str(event.reply_to_text or ""),
             source_ids=source_ids,
+            sender_principal=event.sender_id,
         )
         if mode == "shadow":
             if not candidate:

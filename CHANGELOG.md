@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Arvid can answer directed jabs with a short comeback, informed by the sender's
+  stance notes. `processing.shortReply.jabComebackWindowMinutes` (default 30,
+  range 1–1440) limits comebacks per sender and chat; further jabs get a model
+  reaction or silence. Stop/remove requests stay silent for the reception alarm.
+
 - Added `yeoman people knowledge-mapping`: read-only counts of Knowledge person
   references resolved through directory bridges, with JSON output and optional
   private problem-id details. Knowledge ids and both database schemas stay unchanged.

@@ -22,7 +22,7 @@ SHORT_REPLY_PROMPT = (
     "You decide how Arvid responds to a short message that replies to him in a group "
     "chat. The message and Arvid's earlier text may be in any language; judge meaning "
     "and tone, not wording. Reply ONLY with JSON: "
-    '{{"action":"react"|"answer"|"none","emojis":["…"],"confidence":0.0-1.0}}.\n'
+    '{{"action":"react"|"answer"|"none","emojis":["…"],"confidence":0.0-1.0,"jab":true|false}}.\n'
     "react: an acknowledgement, thanks, agreement, joke, emotion or small talk that "
     'needs no content. Put 1-3 emojis from the allowed list in "emojis", best fit '
     "first, matching the sender's tone (mirror their emotion where it fits).\n"
@@ -30,7 +30,15 @@ SHORT_REPLY_PROMPT = (
     "deserves a real reply. A request for Arvid to do something (make a meme or "
     "sticker, look something up, explain, send something) is always answer, even when "
     "it is short, joking or impatient: only a real reply can do it, an emoji cannot.\n"
-    "none: nothing Arvid could add, not even a gesture.\n"
+    "A jab, put-down, insult or competence taunt aimed at Arvid is answer when a "
+    "short witty counter would land better than an emoji; his persona chooses the "
+    "words, you only pick the action. React only for plainly affectionate teasing "
+    "between friends. Set optional jab=true for a jab/put-down aimed at Arvid. "
+    "Use the sender stance context: friction/hostile history leans answer, warm "
+    "teasing leans react.\n"
+    "none: nothing Arvid could add, not even a gesture. Requests for Arvid to stop "
+    "talking, be quiet, leave or be removed are NOT jabs: always none, jab=false; "
+    "the separate reception alarm handles them. This overrides the request rule.\n"
     "Emojis Arvid used recently in this chat: {recent}. Prefer a different emoji when "
     "several fit equally well; never pick one only for variety.\n"
     "Allowed emojis: {vocabulary}"
@@ -61,6 +69,7 @@ class ShortReplyInput:
     bot_text: str = ""
     media_text: str = ""
     recent_emojis: tuple[str, ...] = ()
+    sender_stance: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +81,7 @@ class ShortReplyVerdict:
     usage: Mapping[str, int] = field(default_factory=dict)
     model: str = ""
     latency_ms: int = 0
+    jab: bool = False
 
 
 def _error(code: str, reply: Any | None = None) -> ShortReplyVerdict:
@@ -133,6 +143,10 @@ class ShortReplyDecider:
         bot_text = truncate_graphemes(request.bot_text, MAX_TEXT_GRAPHEMES) or "-"
         reply_block = text + (f"\n[media: {media}]" if media else "")
         recent = " ".join(request.recent_emojis) or "-"
+        stance = truncate_graphemes(request.sender_stance, 600)
+        stance_block = (
+            f"\n\nWhat Arvid knows about how this person treats him:\n{stance}" if stance else ""
+        )
         messages = [
             {
                 "role": "system",
@@ -142,7 +156,7 @@ class ShortReplyDecider:
             },
             {
                 "role": "user",
-                "content": f"Arvid wrote:\n{bot_text}\n\nReply to Arvid:\n{reply_block}",
+                "content": f"Arvid wrote:\n{bot_text}\n\nReply to Arvid:\n{reply_block}{stance_block}",
             },
         ]
         try:
@@ -187,6 +201,7 @@ class ShortReplyDecider:
             action=action,
             emojis=tuple(emojis),
             confidence=_confidence(payload.get("confidence")),
+            jab=payload.get("jab") is True,
             usage=dict(reply.usage),
             model=reply.model,
             latency_ms=reply.latency_ms,

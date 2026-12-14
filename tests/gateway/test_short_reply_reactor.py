@@ -266,3 +266,67 @@ async def test_cancellation_still_propagates_if_claim_cleanup_fails() -> None:
         await reactor.decide(_request())
     assert history.cleanup_attempt["outcome"] == "silence"
     assert history.cleanup_attempt["emoji"] is None
+
+
+@pytest.mark.parametrize("emojis,kind", [(("😎",), "react"), ((), "silence")])
+async def test_jab_budget_is_durable_scoped_and_expires(tmp_path, emojis, kind):
+    from dataclasses import replace
+
+    from yeoman_gateway.processing.store import ProcessingStore
+
+    path = tmp_path / "processing.db"
+    now = [NOW]
+    settings = ProcessingShortReplyConfig(mode="live")
+    verdict = ShortReplyVerdict(action="answer", jab=True, emojis=emojis)
+    request = replace(_request(), sender_principal="sender")
+
+    def reactor(store):
+        return ShortReplyReactor(decider=_Decider(verdict), history=store,
+                                 settings=settings, clock=lambda: now[0])
+
+    store = ProcessingStore(path)
+    assert (await reactor(store).decide(request)).kind == "answer"
+    store.close()
+    store = ProcessingStore(path)
+    second = await reactor(store).decide(replace(request, message_id="m2"))
+    assert (second.kind, second.reason) == (kind, "jab_comeback_spent")
+    assert (await reactor(store).decide(replace(request, message_id="m3",
+                                              sender_principal="another"))).kind == "answer"
+    assert (await reactor(store).decide(replace(request, message_id="m4",
+                                              chat_id="other@g.us"))).kind == "answer"
+    now[0] += 30 * 60_000 + 1
+    assert (await reactor(store).decide(replace(request, message_id="m5"))).kind == "answer"
+    store.close()
+
+
+async def test_jab_store_error_fails_closed_and_logs_without_text():
+    from dataclasses import replace
+    reactor = _reactor(ShortReplyVerdict(action="answer", jab=True, emojis=("😎",)))
+    def broken(**kwargs):
+        raise RuntimeError("private database detail")
+    reactor._history.reserve_jab_comeback = broken
+    records = []
+    sink = logger.add(lambda message: records.append(message.record["message"]))
+    try:
+        result = await reactor.decide(replace(_request("private text"), sender_principal="sender"))
+    finally:
+        logger.remove(sink)
+    assert (result.kind, result.reason) == ("react", "jab_comeback_spent")
+    assert "jab=True" in records[-1] and "jab_comeback_spent" in records[-1]
+    assert "private" not in records[-1]
+
+
+@pytest.mark.parametrize("broken", [False, True])
+async def test_sender_stance_reader_is_advisory(broken):
+    from dataclasses import replace
+    class Reader:
+        def block_for_principals(self, channel, chat, principals, *, now_ms, target):
+            assert (channel, chat, principals, target) == (
+                "whatsapp", "g@g.us", ("sender",), "sender")
+            if broken:
+                raise RuntimeError("unavailable")
+            return "Warm teasing"
+    reactor = _reactor(REACT)
+    reactor._stance_reader = Reader()
+    await reactor.decide(replace(_request(), sender_principal="sender"))
+    assert reactor._decider.calls[0].sender_stance == ("" if broken else "Warm teasing")

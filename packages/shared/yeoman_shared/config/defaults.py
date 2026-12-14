@@ -13,6 +13,7 @@ DEFAULT_VISION_MODEL = "google/gemini-2.5-flash-lite"
 DEFAULT_ASR_MODEL = "whisper-large-v3"
 DEFAULT_TTS_MODEL = "tts-1"
 DEFAULT_PROCESSING_DB_PATH = f"data/{OPERATIONAL_STORE_PATHS['processing']}"
+DEFAULT_JAB_COMEBACK_WINDOW_MINUTES = 30
 DEFAULT_SESSION_STATE_DIR = "data/memory/session-state"
 
 DEFAULT_MODEL_PROFILES: dict[str, dict[str, Any]] = {

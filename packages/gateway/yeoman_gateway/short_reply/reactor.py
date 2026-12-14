@@ -31,6 +31,7 @@ class ReactorRequest:
     bot_text: str
     #: Every provider id a debounced batch carries; logged so shadow coverage reconciles.
     source_ids: tuple[str, ...] = ()
+    sender_principal: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,12 +54,14 @@ class ShortReplyReactor:
         history: Any,
         settings: Any,
         clock: Callable[[], int] | None = None,
+        stance_reader: Any | None = None,
         max_shadow_tasks: int = 4,
     ) -> None:
         self._decider = decider
         self._history = history
         self._settings = settings
         self._clock = clock or _now_ms
+        self._stance_reader = stance_reader
         self._max_shadow_tasks = min(4, max(1, int(max_shadow_tasks)))
         self._shadow_tasks: set[asyncio.Task[None]] = set()
         self.shadow_dropped = 0
@@ -135,6 +138,7 @@ class ShortReplyReactor:
                     bot_text=request.bot_text,
                     media_text=request.signals.media_text,
                     recent_emojis=recent,
+                    sender_stance=self._sender_stance(request, now),
                 )
             )
         except asyncio.CancelledError:
@@ -154,6 +158,24 @@ class ShortReplyReactor:
             verdict = ShortReplyVerdict(action="error", error="provider_error")
 
         outcome = self._outcome(verdict, recent)
+        if verdict.jab and outcome.kind == "answer":
+            try:
+                available = bool(request.sender_principal) and self._history.reserve_jab_comeback(
+                    channel=request.channel,
+                    chat_id=request.chat_id,
+                    message_id=request.message_id,
+                    sender_principal=request.sender_principal,
+                    now_ms=int(self._clock()),
+                    window_minutes=settings.jab_comeback_window_minutes,
+                )
+            except Exception:  # noqa: BLE001 - unknown budget is spent
+                available = False
+            if not available:
+                emoji = choose_varied(verdict.emojis, recent) if verdict.emojis else None
+                outcome = ReactorOutcome(
+                    "react" if emoji else "silence", emoji=emoji,
+                    source="model" if emoji else "none", reason="jab_comeback_spent",
+                )
         try:
             self._history.complete_short_reply(
                 channel=request.channel,
@@ -168,6 +190,17 @@ class ShortReplyReactor:
         return self._log(
             request, mode, outcome, verdict=verdict, recent=recent, started=started
         )
+
+    def _sender_stance(self, request: ReactorRequest, now_ms: int) -> str:
+        if self._stance_reader is None or not request.sender_principal:
+            return ""
+        try:
+            return str(self._stance_reader.block_for_principals(
+                request.channel, request.chat_id, (request.sender_principal,),
+                now_ms=now_ms, target=request.sender_principal,
+            ) or "")
+        except Exception:  # noqa: BLE001 - stance is advisory
+            return ""
 
     def _outcome(self, verdict: ShortReplyVerdict, recent: tuple[str, ...]) -> ReactorOutcome:
         if verdict.action == "answer" and self._settings.allow_answer:
@@ -206,7 +239,7 @@ class ShortReplyReactor:
         )
         logger.info(
             "reaction_decision mode={} chat={} message_id={} source_ids={} thread_id={} turn_id={} "
-            "graphemes={} emoji_only={} has_media={} bot_asked={} decider_action={} "
+            "graphemes={} emoji_only={} has_media={} bot_asked={} decider_action={} jab={} "
             "candidates={} recent={} chosen={} source={} outcome={} reason={} "
             "latency_ms={} model_latency_ms={} prompt_tokens={} completion_tokens={} model={} error={}",
             mode,
@@ -220,6 +253,7 @@ class ShortReplyReactor:
             fields["has_media"],
             fields["bot_asked"],
             getattr(verdict, "action", "-"),
+            getattr(verdict, "jab", False),
             "".join(getattr(verdict, "emojis", ()) or ()) or "-",
             "".join(recent) or "-",
             outcome.emoji or "-",
