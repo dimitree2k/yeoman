@@ -3304,7 +3304,8 @@ def build_gateway_runtime(
         # Fail closed: never silently fall back to a second, unprotected store.
         logger.error("person knowledge unavailable: {}", exc)
         raise
-
+    if knowledge_service is not None:
+        knowledge_service._retrieval.owner_lookup_all_chats = bool(config.knowledge.owner_lookup_all_chats)
 
     knowledge_embeddings = None
     if config.memory.embedding.enabled:

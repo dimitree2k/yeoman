@@ -913,3 +913,34 @@ def test_owner_cross_chat_lookup_denies_reassigned_original_audience_identifier(
         assert not service.recall(
             RecallQuery("Synthetic"), context=replace(owner_dm, now_ms=170)
         ).statement_ids
+
+
+@pytest.mark.parametrize("principal", [MEMBER, "whatsapp:20002@lid"])
+def test_owner_lookup_all_chats_opens_known_audience_chats_the_owner_left(case, principal):
+    """Owner decision 2026-12-16: explicit owner-DM lookups may use chats the owner is not in."""
+    service, q, sources, db = case
+    identifier(db, "b", "20002@lid", start=1)
+    message(db, "owner-all", chat="g@g.us", sender="b", identifier="20002@lid", text="Synthetic owner note")
+    source = sources.issue("owner-all")
+    with service.history_scope(q, sources):
+        sid, _ = capture(service, source)
+        service._store.execute(
+            "UPDATE knowledge_statements SET visibility_scope='author_only' WHERE statement_id=?", (sid,))
+        context = TrustedReadContext(
+            principal, "whatsapp", "10002@s.whatsapp.net", frozenset({principal}), None, 1, "reply", 150,
+            is_direct=True, owner=True, owner_lookup_chat_ids=("g@g.us",),
+        )
+        event(db, "owner-left", "member_remove", 120, {"participants": [["10002@s.whatsapp.net"]]})
+        assert not service.recall(RecallQuery("Synthetic"), context=context).statement_ids
+        service._retrieval.owner_lookup_all_chats = True
+        assert service.recall(RecallQuery("Synthetic"), context=context).statement_ids == (sid,)
+        proactive = TrustedReadContext(
+            principal, "whatsapp", "10002@s.whatsapp.net", frozenset({principal}), None, 1, "proactive", 150,
+            is_direct=True, owner=True, owner_lookup_chat_ids=("g@g.us",),
+        )
+        assert not service.recall(RecallQuery("Synthetic"), context=proactive).statement_ids
+        member_dm = TrustedReadContext(
+            principal, "whatsapp", "10002@s.whatsapp.net", frozenset({principal}), None, 1, "reply", 150,
+            is_direct=True,
+        )
+        assert not service.recall(RecallQuery("Synthetic"), context=member_dm).statement_ids

@@ -276,7 +276,7 @@ def test_gold_on_semantics_flag(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
     from yeoman_gateway.evaluation import knowledge_gold as gold
-    service = SimpleNamespace()
+    service = SimpleNamespace(_retrieval=SimpleNamespace())
     @contextmanager
     def readonly(**kw):
         yield service, object()
@@ -289,6 +289,7 @@ def test_gold_on_semantics_flag(monkeypatch, tmp_path):
     assert gold.recall_items(cases, knowledge_db=tmp_path/'k', history_db=tmp_path/'h',
         people_db=tmp_path/'p', consolidation_recall='on') == []
     assert service.consolidation_mode == 'on'
+    assert service._retrieval.owner_lookup_all_chats is False
 
 
 def test_retry_halves_batch_and_advances_only_prefix(tmp_path, monkeypatch):
