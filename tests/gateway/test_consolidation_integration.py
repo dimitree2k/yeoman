@@ -207,22 +207,10 @@ def test_typed_config_defaults():
 
 
 def test_backfill_eligibility_and_order(tmp_path):
-    from yeoman_gateway.knowledge._consolidation import Evidence
-    from yeoman_gateway.knowledge._consolidation_inputs import PersonBatch
-    from yeoman_gateway.knowledge._consolidation_schedule import eligible
-    store = KnowledgeStore(tmp_path / 'k.db')
-    store.ensure_consolidation_schema()
-    class Inputs:
-        def persons(self):
-            return (1, 2, 3)
-        def select(self, person, after, cap):
-            n = 19 if person == '1' else 20
-            sources = tuple(Evidence(str(i), int(person) * 100 + i, '', person,
-                'native_identifier', 'g', None) for i in range(n))[:cap]
-            return PersonBatch(person, sources, (), (0, ''))
-    assert eligible(Inputs(), store, limit=1) == ('2',)
-    assert eligible(Inputs(), store, limit=3) == ('2', '3')
-    store.close()
+    from yeoman_gateway.knowledge._consolidation_discovery import candidates
+    totals = {'1': (19, (100, 'a')), '2': (20, (200, 'b')), '3': (20, (300, 'c'))}
+    assert candidates(totals, {}, limit=1) == ('2',)
+    assert candidates(totals, {}, limit=3) == ('2', '3')
 
 
 def test_cli_live_refusal_before_io():
