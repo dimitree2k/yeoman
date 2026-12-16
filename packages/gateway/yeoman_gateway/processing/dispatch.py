@@ -981,6 +981,9 @@ class IntentEffectRouter:
                 payload.source_message_id,
                 "Die Originalnachricht ist nicht verfügbar; der Forward wurde nicht gesendet.",
             )
+        if result.state == "sent":
+            from yeoman_gateway.knowledge.world_facts import delivered
+            delivered(metadata)
         return True
 
     async def submit_reaction(self, intent: SendReactionIntent, *, principal: str) -> bool:

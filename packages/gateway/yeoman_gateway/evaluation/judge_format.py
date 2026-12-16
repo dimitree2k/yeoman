@@ -87,7 +87,7 @@ async def run_judge_format(
             opportunity, context, _ = await build_today_judge_context(scenario)
             try:
                 decision = await judge.decide(opportunity, context)
-                outcome: dict[str, Any] = {"outcome": "decision", "action": decision.action}
+                outcome: dict[str, Any] = {"outcome": "decision", "action": decision.action, "verification": decision.verification}
             except ParticipationDecisionError as exc:
                 failures += 1
                 cls = failure_class(exc)

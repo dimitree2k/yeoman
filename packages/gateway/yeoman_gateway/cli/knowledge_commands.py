@@ -818,3 +818,39 @@ def person_notes_purge(
         knowledge.close()
         processing.close()
     _line(f"purged {removed} note(s)")
+
+
+world_facts_app = typer.Typer(help="Inspect exact-chat verified tool evidence")
+knowledge_app.add_typer(world_facts_app, name="world-facts")
+
+
+def _world_fact_store() -> Any:
+    from yeoman_shared.config.loader import load_config
+
+    from yeoman_gateway.knowledge._store import KnowledgeStore
+    return KnowledgeStore(load_config().knowledge.resolved_db_path, create=False)
+
+
+@world_facts_app.command("list")
+def world_facts_list(chat: str = typer.Option(..., "--chat"),
+                     limit: int = typer.Option(20, "--limit", min=1, max=100)) -> None:
+    store = _world_fact_store()
+    try:
+        from yeoman_gateway.knowledge.world_facts import WorldFacts
+        WorldFacts(store)
+        rows = store.query("SELECT * FROM knowledge_world_facts WHERE chat_id=? ORDER BY observed_ms DESC LIMIT ?", (chat, limit))
+        console.print_json(json.dumps([dict(row) for row in rows]))
+    finally:
+        store.close()
+
+
+@world_facts_app.command("revoke")
+def world_facts_revoke(fact_id: str) -> None:
+    store = _world_fact_store()
+    try:
+        from yeoman_gateway.knowledge.world_facts import WorldFacts, millis
+        WorldFacts(store)
+        with store.transaction():
+            store.execute("UPDATE knowledge_world_facts SET status='revoked',updated_ms=? WHERE fact_id=?", (millis(), fact_id))
+    finally:
+        store.close()

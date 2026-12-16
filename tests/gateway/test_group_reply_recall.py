@@ -188,3 +188,52 @@ def test_group_recall_never_admits_author_only_or_other_chat(tmp_path: Path) -> 
     assert "shared fact for this group" in result.text
     assert "private fact that is author only" not in result.text
     assert "fact from another chat" not in result.text
+
+
+@pytest.mark.parametrize("global_on", [False, True])
+@pytest.mark.parametrize("chat_on", [False, True])
+@pytest.mark.parametrize("known_membership", [False, True])
+@pytest.mark.asyncio
+async def test_per_chat_matrix(tmp_path, global_on, chat_on, known_membership):
+    history = _history(tmp_path, known_membership=known_membership)
+    knowledge = FakeKnowledge()
+    responder = _responder(knowledge, enabled=global_on)
+    responder._chat_knowledge_recall = lambda channel, chat: chat_on and chat == CHAT
+    try:
+        async with history.turn():
+            recalled = responder._knowledge_statement_context(
+                query="shared plan", channel="whatsapp", chat_id=CHAT,
+                principal=PRINCIPAL, is_owner=False,
+            )
+    finally:
+        history.close()
+    assert recalled == ("RECALL BLOCK" if (global_on or chat_on) and known_membership else "")
+    assert responder._knowledge_recall_mode("whatsapp", CHAT) == (
+        "global" if global_on else "chat" if chat_on else "off"
+    )
+    assert responder._knowledge_recall_mode("whatsapp", OTHER_CHAT) == (
+        "global" if global_on else "off"
+    )
+
+
+def test_chat_policy_failure_refuses():
+    responder = _responder(FakeKnowledge(), enabled=False)
+
+    def unavailable(*args):
+        raise RuntimeError("synthetic policy failure")
+
+    responder._chat_knowledge_recall = unavailable
+    assert responder._knowledge_recall_mode("whatsapp", CHAT) == "off"
+
+
+def test_policy_knowledge_recall_resolution(tmp_path):
+    from yeoman_gateway.policy.engine import PolicyEngine
+    from yeoman_gateway.policy.schema import PolicyConfig
+
+    policy = PolicyConfig.model_validate({
+        "channels": {"whatsapp": {"chats": {CHAT: {"knowledgeRecall": True}}}},
+    })
+    engine = PolicyEngine(policy, workspace=tmp_path)
+    assert engine.resolve_policy("whatsapp", CHAT).knowledge_recall is True
+    assert engine.resolve_compiled_policy("whatsapp", CHAT).knowledge_recall is True
+    assert engine.resolve_policy("whatsapp", OTHER_CHAT).knowledge_recall is False

@@ -439,6 +439,14 @@ class ParticipationContextBuilder:
                         context["knowledge_rendered_chars"] = len(selection.text)
                     if selection.text:
                         context["selected_knowledge_text"] = selection.text
+                    from yeoman_gateway.knowledge import world_facts
+                    world_text = world_facts.recall(opportunity.channel, opportunity.chat_id, query)
+                    context["_world_fact_query"] = query
+                    context["_world_fact_text"] = world_text
+                    if world_text:
+                        old_text = str(context.get("selected_knowledge_text") or "")
+                        context["selected_knowledge_text"] = (world_text + "\n" + old_text)[:1200]
+                        context["knowledge_rendered_chars"] = len(str(context["selected_knowledge_text"]))
                     # Private controller handles: renderers consume only the text above.
                     context["_knowledge_selection"] = selection
                     context["_knowledge_readers"] = readers

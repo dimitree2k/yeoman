@@ -437,6 +437,22 @@ pip install yeoman[feishu]
 
 Merge precedence: `defaults` → `channels.<ch>.default` → `channels.<ch>.chats.<id>`
 
+Group reply Knowledge recall follows `knowledge.group_reply_recall`: `on` enables all
+eligible groups; `off` enables only groups whose effective policy has
+`knowledgeRecall: true`. For example, set
+`channels.whatsapp.chats["synthetic-group@g.us"].knowledgeRecall` to `true`.
+The flag defaults to false and follows the same policy precedence. Recall always
+requires a proven historical membership roster and retains the existing audience gates.
+The `knowledge_reply_recall` debug log reports `mode=global`, `chat`, `off`, or `direct`.
+
+Verified tool evidence uses a separate exact-chat store. `knowledge.verifiedFindings`
+defaults to `"off"`; the settings `verifiedFindingsMinConfidence` (0.7),
+`verifiedFindingsQueueSize` (16), and `verifiedFindingsDeadlineSeconds` (45) bound
+extraction. Configure model route `knowledge.verified_extract`, or the fallback
+`memory.capture.extract`. Local operators can inspect it with
+`yeoman knowledge world-facts list --chat <id> --limit 20` and revoke a fact with
+`yeoman knowledge world-facts revoke <fact_id>`.
+
 Policy is hot-reloaded — no restart needed. Debug with:
 
 ```bash

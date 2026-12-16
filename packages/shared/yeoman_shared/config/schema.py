@@ -437,7 +437,7 @@ class KnowledgeConfig(BaseModel):
     decision.  The remaining fields tune the bounded producer and worker.
     """
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     enabled: bool = bool(DEFAULT_KNOWLEDGE["enabled"])
     db_path: str = str(DEFAULT_KNOWLEDGE["db_path"])
@@ -447,6 +447,10 @@ class KnowledgeConfig(BaseModel):
     legacy_memory_paths: list[str] = Field(
         default_factory=lambda: list(DEFAULT_KNOWLEDGE["legacy_memory_paths"])
     )
+    verified_findings: Literal["off", "on"] = Field(default="off", alias="verifiedFindings")
+    verified_findings_min_confidence: float = Field(default=0.7, alias="verifiedFindingsMinConfidence", ge=0, le=1)
+    verified_findings_queue_size: int = Field(default=16, alias="verifiedFindingsQueueSize", ge=1, le=64)
+    verified_findings_deadline_seconds: float = Field(default=45, alias="verifiedFindingsDeadlineSeconds", gt=0, le=120)
     capture_enabled: bool = False
     capture_idle_seconds: int = 60
     capture_max_delay_seconds: int = 300

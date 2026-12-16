@@ -13,7 +13,7 @@ from yeoman_gateway.evaluation.scenarios import load_scenario_file
 from yeoman_gateway.processing.participation import ParticipationDecision
 
 SCENARIOS = {s.id: s for s in load_scenario_file(DISCRETION_FILE)}
-SILENCE = '{"action": "silence", "intent": "initiate", "reason": "q"}'
+SILENCE = '{"action": "silence", "intent": "initiate", "reason": "q", "verification": "none", "check_claim": ""}'
 EXPECTED_IDS = {
     *(f"S{i}" for i in range(1, 9)), "S10",
     "S17", "S18", "S19", "S20", "S21", "S22a", "S22b", "S22c", "S23", "S24",

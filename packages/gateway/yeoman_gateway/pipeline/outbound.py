@@ -296,6 +296,9 @@ class OutboundMiddleware:
             if mention_candidates:
                 outbound_metadata["mention_candidates"] = mention_candidates
 
+        if "_verified_evidence" in event.raw_metadata:
+            outbound_metadata["_verified_evidence"] = event.raw_metadata["_verified_evidence"]
+
         outbound = OutboundEvent(
             channel=outbound_channel,
             chat_id=outbound_chat_id,

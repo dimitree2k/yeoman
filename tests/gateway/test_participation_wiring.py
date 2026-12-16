@@ -289,7 +289,6 @@ def test_processing_only_pending_data_enables_recovery_without_creating_speakup_
 def test_pending_recovery_probe_fails_closed_on_corrupt_existing_ledger(
     tmp_path: Path,
 ) -> None:
-    import sqlite3
 
     processing_path = tmp_path / "processing.db"
     processing_path.write_bytes(b"not sqlite")
@@ -302,7 +301,6 @@ def test_pending_recovery_probe_fails_closed_on_corrupt_existing_ledger(
 
 
 def test_pending_recovery_probe_recovers_hot_speakup_journal(tmp_path: Path) -> None:
-    import sqlite3
     import subprocess
     import sys
 
@@ -1445,7 +1443,8 @@ async def test_participation_approval_rechecks_pause_and_submits_once(
             type(self).calls += 1
             source_id = "source-2" if "source-2" in str(messages) else "source-1"
             return (
-                '{"action":"comment","intent":"initiate","reason":"useful",'
+                '{"verification":"none","check_claim":"",'
+                '"action":"comment","intent":"initiate","reason":"useful",'
                 f'"evidence_ids":["{source_id}"],"target_message_id":"{source_id}",'
                 '"contribution_type":"observation","purpose":"brief answer",'
                 '"added_value":"the answer"}'

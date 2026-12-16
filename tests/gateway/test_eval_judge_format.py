@@ -107,7 +107,7 @@ async def test_harness_counts_failures_and_records_raw_outputs(tmp_path: Path) -
         ):
             self.n += 1
             content = (
-                '{"action": "silence", "intent": "initiate", "reason": "q"}'
+                '{"action": "silence", "intent": "initiate", "reason": "q", "verification": "none", "check_claim": ""}'
                 if self.n % 2
                 else "oops"
             )
@@ -127,6 +127,6 @@ async def test_harness_counts_failures_and_records_raw_outputs(tmp_path: Path) -
 
 
 async def test_static_success_has_zero_failure_rate() -> None:
-    client = StaticClient('{"action": "silence", "intent": "initiate", "reason": "q"}')
+    client = StaticClient('{"action": "silence", "intent": "initiate", "reason": "q", "verification": "none", "check_claim": ""}')
     summary = await run_judge_format(client, RUNNABLE, runs=1, allowed_emojis=("👍",))
     assert summary.failure_rate == 0.0

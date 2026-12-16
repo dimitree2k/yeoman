@@ -180,6 +180,10 @@ DEFAULT_KNOWLEDGE: dict[str, Any] = {
     "legacy_contacts_paths": ["~/.yeoman/data/contacts/contacts.db"],
     "legacy_memory_paths": ["~/.yeoman/data/memory/memory.db"],
     "group_reply_recall": "off",
+    "verifiedFindings": "off",
+    "verifiedFindingsMinConfidence": 0.7,
+    "verifiedFindingsQueueSize": 16,
+    "verifiedFindingsDeadlineSeconds": 45,
 }
 
 

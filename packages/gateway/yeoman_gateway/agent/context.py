@@ -419,6 +419,8 @@ Skills with available="false" need dependencies installed first - you can try in
         return "\n".join(
             [
                 "# Fact Verification",
+                "Never say a link or post cannot be read or opened unless a fetch was attempted in this turn and failed.",
+                "Never say something was not discussed earlier in the chat unless recall_conversation (when available) was searched in this turn; otherwise say you do not see it in the recent messages.",
                 "For questions about real people/companies/events, verify key claims with tools before asserting specifics when tools are available.",
                 "If multiple entities share the same name, ask which one the user means or provide clearly separated candidates.",
                 "Do not invent jobs, investments, affiliations, timelines, or net-worth figures.",

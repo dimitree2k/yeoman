@@ -873,11 +873,17 @@ class KnowledgeService:
 
     # ── statement lifecycle ──────────────────────────────────────────────────
 
+    def _invalidate_world_facts(self, event_ids: Iterable[str]) -> None:
+        if self._store.query_one("SELECT 1 FROM sqlite_master WHERE name='knowledge_world_facts'"):
+            from yeoman_gateway.knowledge.world_facts import WorldFacts
+            WorldFacts(self._store).invalidate(event_ids)
+
     def invalidate_source(
         self, source: SourceRef, *, context: TrustedCaptureContext
     ) -> ChangeReceipt:
         with self._store.transaction():
             receipt = self._statements.invalidate_source(source, context=context)
+            self._invalidate_world_facts((source.event_id,))
         self.mark_person_notes_stale(
             [("message", source.event_id), *(
                 ("statement", str(item)) for item in receipt.changed_ids
@@ -898,6 +904,7 @@ class KnowledgeService:
         wanted = tuple(str(item) for item in event_ids if str(item))
         with self._store.transaction():
             changed = self._statements.invalidate_event_ids(wanted, reason=str(reason))
+            self._invalidate_world_facts(wanted)
         self.mark_person_notes_stale(
             [
                 *(("message", event_id) for event_id in wanted),

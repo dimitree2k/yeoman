@@ -271,6 +271,11 @@ def raw_purge(
         typer.echo(json.dumps(response, sort_keys=True))
         return
     result = purge(raw_root(), selector, operator=getpass.getuser())
+    from yeoman_shared.config.loader import load_config
+
+    from yeoman_gateway.knowledge.world_facts import revoke_offline_purge
+    revoke_offline_purge(raw_root(), load_config().knowledge.resolved_db_path)
+
     if result.removed_lines:
         typer.echo(f"Removed {result.removed_lines} line(s); AUDIT updated.")
     else:

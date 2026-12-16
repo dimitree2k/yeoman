@@ -38,6 +38,8 @@ class _TextualToolThenAnswerProvider(LLMProvider):
         self.calls += 1
         if self.calls == 1:
             return LLMResponse(content=self.first_response)
+        if "The market answer could not be assembled" in str(messages[-1].get("content")):
+            return LLMResponse(content="I can't put a reliable market answer together right now.")
         self.second_messages = messages
         return LLMResponse(content="eBay hat genug Baustellen: Search, Fees, Seller Trust.")
 
@@ -483,8 +485,8 @@ async def test_market_intelligence_textual_tool_call_is_executed_before_reply(tm
 
     await responder.aclose()
 
-    assert out == "AMD: 3.2% | Cause not established in the available market evidence."
-    assert provider.calls == 3
+    assert out == "I can't put a reliable market answer together right now."
+    assert provider.calls == 4
     assert tool.calls == [{"query": "why is AMD moving?", "symbols": ["AMD"]}]
 
 
@@ -597,6 +599,7 @@ async def test_market_answer_rejection_logs_reply_shape_not_text(tmp_path: Path)
                     '"evidence_ids":["market_call_1:quote:0"]}'
                 )
             ),
+            LLMResponse(content="I can't put a reliable market answer together right now."),
         ]
     )
     responder = LLMResponder(
@@ -629,8 +632,9 @@ async def test_market_answer_rejection_logs_reply_shape_not_text(tmp_path: Path)
         logger.remove(sink)
         await responder.aclose()
 
-    assert provider.calls == 3
-    assert out.startswith("AMD: 9.2%")
+    assert provider.calls == 4
+    assert out == "I can't put a reliable market answer together right now."
+    assert not any(c.isdigit() for c in out)
     market_warnings = [line for line in warnings if "market answer" in line.lower()]
     assert len(market_warnings) == 2
     assert "chars=26 fenced=False json_object=none" in market_warnings[0]
