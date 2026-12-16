@@ -1250,6 +1250,7 @@ def eval_knowledge_gold(
     grader_route: str | None = typer.Option(None, "--grader-route"),
     dry_run: bool = typer.Option(False, "--dry-run"),
     consolidation_recall: str = typer.Option("off", "--consolidation-recall"),
+    owner_lookup_all_chats: bool = typer.Option(False, "--owner-lookup-all-chats"),
 ) -> None:
     """Measure Knowledge on private owner gold and closed, isolated database copies."""
     from yeoman_gateway.evaluation.knowledge_gold import (
@@ -1264,7 +1265,8 @@ def eval_knowledge_gold(
         private_path(out)
         cases = load_gold(gold)
         contexts = recall_items(cases, knowledge_db=knowledge_db, people_db=people_db,
-                                history_db=history_db, consolidation_recall=consolidation_recall)
+                                history_db=history_db, consolidation_recall=consolidation_recall,
+                                owner_lookup_all_chats=owner_lookup_all_chats)
         client = None
         if grader_route and not dry_run:
             from yeoman_shared.config.loader import load_config

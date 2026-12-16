@@ -264,6 +264,8 @@ class RetrievalEngine:
         self._embedding_index = EmbeddingIndex(owner=store)
         self._embedding_failure_logged = False
         self.consolidation_mode: str = "off"
+        #: Owner DM lookups across chats the owner is not a member of (config).
+        self.owner_lookup_all_chats: bool = False
 
     # ── context validation ───────────────────────────────────────────────────
 
@@ -693,6 +695,10 @@ class RetrievalEngine:
                         for spelling in principal_spellings(principal)
                     )
 
+                if getattr(self, "owner_lookup_all_chats", False):
+                    # Owner decision 2026-12-16: an explicit owner-DM lookup may use any chat
+                    # Arvid archived, member or not, but only with a proven source audience.
+                    return audience is not None and audience.status == "known"
                 # Cross-chat rights require both source-time audience and current roster proof.
                 audience_contacts = (
                     {principal for principal in audience.members

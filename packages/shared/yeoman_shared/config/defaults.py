@@ -182,6 +182,7 @@ DEFAULT_CONSOLIDATION: dict[str, Any] = {
 
 DEFAULT_KNOWLEDGE: dict[str, Any] = {
     "consolidation": DEFAULT_CONSOLIDATION,
+    "ownerLookupAllChats": False,
     # Off by default: the consolidated store is opted in only after a verified
     # offline migration produced it (see the private cutover runbook).
     "enabled": False,
