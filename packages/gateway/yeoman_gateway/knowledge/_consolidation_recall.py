@@ -23,6 +23,10 @@ def permitted(service: Any, row: Any, context: Any, decision: Any) -> bool:
     refs = service._statements.sources_of(row['statement_id'])
     if not refs:
         return False
+    if context.owner and context.is_direct and getattr(service._retrieval, 'owner_lookup_all_chats', False):
+        # Owner decision 2026-12-16: the owner's explicit DM lookup has no group or audience
+        # restriction; provenance and attribution are still verified for every source.
+        return service._retrieval._history_sources_permit(row['statement_id'], context, decision)
     meta = json.loads(row['meta_json'])
     audience = None
     chats = set()

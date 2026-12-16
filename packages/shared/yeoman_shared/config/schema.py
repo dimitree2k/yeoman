@@ -472,8 +472,9 @@ class KnowledgeConfig(BaseModel):
     verified_findings_queue_size: int = Field(default=16, alias="verifiedFindingsQueueSize", ge=1, le=64)
     verified_findings_deadline_seconds: float = Field(default=45, alias="verifiedFindingsDeadlineSeconds", gt=0, le=120)
     consolidation: ConsolidationConfig = Field(default_factory=ConsolidationConfig)
-    #: Explicit owner-DM lookups may use facts from every archived chat with a proven
-    #: audience, also chats the owner is not a member of (owner decision 2026-12-16).
+    #: Explicit owner-DM lookups may use facts from every archived chat, also chats the
+    #: owner is not a member of and sources without a proven audience (owner decision
+    #: 2026-12-16). Provenance is still verified; other readers are unaffected.
     owner_lookup_all_chats: bool = Field(default=False, alias="ownerLookupAllChats")
     capture_enabled: bool = False
     capture_idle_seconds: int = 60
