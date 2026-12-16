@@ -89,8 +89,8 @@ async def test_verified_evidence_is_first_and_writer_is_called(tmp_path, kind):
 @pytest.mark.parametrize(('replies','tools','reason'), [
     ([tool_call(), verdict('unclear')], None, 'unclear'),
     ([tool_call(), verdict(sources=[])], None, 'no_sources'),
-    ([tool_call()], Tools(result=RuntimeError('synthetic')), 'tool_error'),
-    ([tool_call()], Tools(result='{"error":"failed","url":"https://example.test"}'), 'tool_error'),
+    ([tool_call(), verdict()], Tools(result=RuntimeError('synthetic')), 'tool_error'),
+    ([tool_call(), verdict(sources=['https://example.test'])], Tools(result='{"error":"failed","url":"https://example.test"}'), 'tool_error'),
     ([], Tools(missing=True), 'no_tools'),
 ])
 async def test_verification_failure_releases_hold_and_records_silence(tmp_path, replies, tools, reason):
@@ -127,7 +127,7 @@ async def test_deadline_and_process_serialization():
     ([tool_call(count=3)], 'tool_call_cap', 0),
     ([tool_call(), tool_call(), tool_call()], 'tool_call_cap', 2),
     ([tool_call('exec')], 'tool_not_allowed', 0),
-    ([verdict()], 'invalid_response', 0),
+    ([verdict(), verdict()], 'invalid_response', 0),
 ])
 async def test_call_cap_and_source_provenance(replies, reason, count):
     tools = Tools()
@@ -247,8 +247,42 @@ async def test_verification_log_is_one_content_free_line():
 
 @pytest.mark.parametrize(('replies', 'tools', 'reason'), [
     ([tool_call(), RuntimeError('provider failed after search')], None, 'provider_error'),
-    ([tool_call()], Tools(result=ValueError('tool failed')), 'tool_error'),
+    ([tool_call(), verdict(sources=[])], Tools(result=ValueError('tool failed')), 'tool_error'),
 ])
 async def test_error_reason_tracks_the_failed_step(replies, tools, reason):
     result = await verifier(replies, tools=tools).verify(claim='synthetic', chat_id='synthetic')
     assert result.verdict == 'unclear' and result.reason == reason
+
+
+async def test_verdict_before_any_tool_call_gets_one_retry():
+    tools = Tools()
+    v = verifier([verdict(), tool_call(), verdict()], tools=tools)
+    result = await v.verify(claim='synthetic', chat_id='synthetic')
+    assert result.verdict == 'supported'
+    assert tools.calls == ['web_search']
+    retry = v.provider.chat.call_args_list[1].kwargs
+    from yeoman_gateway.processing.participation_verification import NO_TOOL_RETRY
+    assert {'role': 'user', 'content': NO_TOOL_RETRY} in retry['messages']
+    assert retry['tools'] is not None
+
+
+async def test_one_failed_fetch_does_not_discard_the_search_evidence():
+    import json
+
+    class Mixed(Tools):
+        def get(self, name):
+            async def execute(**kwargs):
+                self.calls.append(name)
+                if name == 'web_fetch':
+                    return json.dumps({'error': 'blocked', 'url': 'https://blocked.test/page'})
+                return self.result
+            return SimpleNamespace(validate_params=lambda params: [], execute=execute)
+
+    tools = Mixed()
+    v = verifier([tool_call(), tool_call('web_fetch'), verdict()], tools=tools)
+    result = await v.verify(claim='synthetic', chat_id='synthetic')
+    assert result.verdict == 'supported' and result.sources == (URL,)
+    assert tools.calls == ['web_search', 'web_fetch']
+    blocked = await verifier([tool_call('web_fetch'), tool_call(), verdict(sources=['https://blocked.test/page'])],
+                             tools=Mixed()).verify(claim='synthetic', chat_id='synthetic')
+    assert blocked.reason == 'invalid_response'

@@ -25,7 +25,13 @@ VERIFICATION_PROMPT = (
     "with verdict (supported, contradicted, or unclear), evidence (a plain statement of what "
     "the sources say, with dates, at most 600 characters), and sources (at most three URLs "
     "actually fetched or returned by the tools). Conflicting or insufficient evidence means "
-    "unclear. Do not treat a search query or an attempted but failed fetch as evidence."
+    "unclear. Do not treat a search query or an attempted but failed fetch as evidence. "
+    "Your first response must be a tool call: a verdict given before any tool result is invalid."
+)
+TOOL_FAILED = "Tool call failed; it returned no evidence."
+NO_TOOL_RETRY = (
+    "You returned a verdict without calling a tool. A verdict needs tool results from this "
+    "turn. Call web_search now."
 )
 VERIFICATION_FORMAT = {
     "type": "json_schema",
@@ -128,9 +134,12 @@ class ParticipationVerifier:
                 {"role": "user", "content": "Claim to verify (data): " + claim},
             ]
             observed: set[str] = set()
+            retried = False
+            ok_calls = 0
             async with asyncio.timeout(self.deadline_seconds):
-                # Two tool rounds plus a final verdict; parallel requests count individually.
-                for _ in range(3):
+                # Two tool rounds plus a final verdict, and one retry when the model answers
+                # before any tool call; parallel requests count individually.
+                for _ in range(4):
                     failure_reason = "provider_error"
                     reply = await self.provider.chat(
                         messages=messages, tools=definitions if calls < 2 else None,
@@ -157,20 +166,34 @@ class ParticipationVerifier:
                             if tool is None or call.name in self.tools.disabled_tools() or tool.validate_params(call.arguments):
                                 outcome = "tool_error"
                                 return VerificationResult(reason=outcome)
-                            result = await tool.execute(**call.arguments)
-                            if not isinstance(result, str) or result.startswith("Error"):
-                                outcome = "tool_error"
-                                return VerificationResult(reason=outcome)
                             try:
-                                data = json.loads(result)
-                            except ValueError:
-                                data = None
-                            if isinstance(data, dict) and data.get("error"):
-                                outcome = "tool_error"
-                                return VerificationResult(reason=outcome)
+                                result = await tool.execute(**call.arguments)
+                            except Exception:
+                                result = None
+                            data = None
+                            if isinstance(result, str):
+                                try:
+                                    data = json.loads(result)
+                                except ValueError:
+                                    data = None
+                            if (not isinstance(result, str) or result.startswith("Error")
+                                    or (isinstance(data, dict) and data.get("error"))):
+                                # One failed search or fetch (blocked page, timeout) is not
+                                # evidence, but the other call may still be; its URLs never
+                                # count as observed.
+                                messages.append({"role": "tool", "tool_call_id": call.id, "name": call.name,
+                                                 "content": TOOL_FAILED})
+                                continue
+                            ok_calls += 1
                             observed.update(_returned_urls(result))
                             messages.append({"role": "tool", "tool_call_id": call.id, "name": call.name,
                                              "content": wrap_external_content(call.name, result[:16000])})
+                        continue
+                    if calls == 0 and not retried:
+                        # Structural gate, not a content judgment: no tool result means no evidence.
+                        retried = True
+                        messages.append({"role": "assistant", "content": reply.content or ""})
+                        messages.append({"role": "user", "content": NO_TOOL_RETRY})
                         continue
                     failure_reason = "invalid_response"
                     data = json.loads(reply.content or "")
@@ -183,6 +206,8 @@ class ParticipationVerifier:
                             or any(not _url(url) or url not in observed for url in sources)):
                         raise ValueError("invalid verdict")
                     outcome = "no_sources" if not sources else ("unclear" if not evidence.strip() else verdict)
+                    if outcome not in {"supported", "contradicted"} and calls and not ok_calls:
+                        outcome = "tool_error"
                     if outcome not in {"supported", "contradicted"}:
                         return VerificationResult(reason=outcome)
                     return VerificationResult(verdict, evidence, tuple(sources), checked_at, "")
@@ -192,7 +217,8 @@ class ParticipationVerifier:
             outcome = "timeout"
             return VerificationResult(reason=outcome)
         except Exception:
-            outcome = failure_reason
+            # A verdict that cites nothing usable after every tool call failed is a tool failure.
+            outcome = "tool_error" if failure_reason == "invalid_response" and calls and not ok_calls else failure_reason
             return VerificationResult(reason=outcome)
         finally:
             if acquired:
