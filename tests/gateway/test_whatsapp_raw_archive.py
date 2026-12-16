@@ -512,7 +512,7 @@ def test_primary_media_description_is_archived(
         "resolve": lambda self, task, channel: type("Profile", (), {"model": "vision-model"})()
     })()
     channel._vision_describer = type("Vision", (), {
-        "describe": lambda self, path, profile: asyncio.sleep(0, result=" exact output "),
+        "describe": lambda self, path, profile, caption=None: asyncio.sleep(0, result=" exact output "),
         "describe_video": lambda self, path, profile: asyncio.sleep(0, result=" exact output "),
     })()
     monkeypatch.setattr(whatsapp_module, "datetime", _FixedDateTime)
@@ -546,7 +546,7 @@ def test_quoted_image_description_uses_quoted_message_key(tmp_path: Path, monkey
         "resolve": lambda self, task, channel: type("Profile", (), {"model": "vision-model"})()
     })()
     channel._vision_describer = type("Vision", (), {
-        "describe": lambda self, path, profile: asyncio.sleep(0, result="quote image")
+        "describe": lambda self, path, profile, caption=None: asyncio.sleep(0, result="quote image")
     })()
     monkeypatch.setattr(whatsapp_module, "datetime", _FixedDateTime)
     event = InboundEvent(
