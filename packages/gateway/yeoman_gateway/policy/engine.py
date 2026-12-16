@@ -141,6 +141,7 @@ class EffectivePolicy:
     polls: bool = False
     group_reminders: bool = False
     decisions: bool = False
+    knowledge_recall: bool = False
     reception_metrics: bool = False
     reception_tuning: bool = False
 
@@ -312,6 +313,7 @@ class _CompiledPolicy:
     polls: bool = False
     group_reminders: bool = False
     decisions: bool = False
+    knowledge_recall: bool = False
     reception_metrics: bool = False
     reception_tuning: bool = False
 
@@ -431,6 +433,7 @@ class PolicyEngine:
             polls=bool(resolved.polls),
             group_reminders=bool(resolved.group_reminders),
             decisions=bool(resolved.decisions),
+            knowledge_recall=bool(resolved.knowledge_recall),
             reception_metrics=bool(resolved.reception_metrics),
             reception_tuning=bool(resolved.reception_tuning),
             session_history_limit=resolved.session_history_limit,
@@ -660,6 +663,7 @@ class PolicyEngine:
             polls=resolved.polls,
             group_reminders=resolved.group_reminders,
             decisions=resolved.decisions,
+            knowledge_recall=resolved.knowledge_recall,
             reception_metrics=resolved.reception_metrics,
             reception_tuning=resolved.reception_tuning,
             session_history_limit=resolved.session_history_limit,

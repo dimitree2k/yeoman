@@ -1520,6 +1520,14 @@ class _ParticipationSubmission:
             claim=str(getattr(decision, "check_claim", "")), channel=channel,
             chat_id=chat_id, reply_profile=reply_profile,
         )
+        from yeoman_gateway.knowledge import world_facts
+        if world_facts.worker is not None and getattr(result, "verdict", "") in {"supported", "contradicted"} and getattr(result, "sources", ()):
+            evidence = str(getattr(result, "evidence", ""))[:600]
+            source_id = str(getattr(decision, "target_message_id", "") or next(iter(getattr(opportunity, "source_event_ids", ())), ""))
+            if evidence and source_id:
+                world_facts.worker.enqueue({"channel": channel, "chat_id": chat_id,
+                    "origin_event_id": world_facts.origin_key(channel, chat_id, source_id), "question": "", "results": [],
+                    "verdict_fact": {"text": evidence, "source_url": getattr(result, "sources")[0]}})
         return result
 
     async def generate_draft(
@@ -3504,6 +3512,9 @@ def build_gateway_runtime(
         people=people,
         knowledge_sources=knowledge_sources,
         group_reply_recall=config.knowledge.group_reply_recall == "on",
+        chat_knowledge_recall=lambda channel, chat_id: bool(
+            policy_adapter.policy_engine().resolve_policy(channel, chat_id).knowledge_recall
+        ),
         telemetry=telemetry,
         security=security,
         cron_service=cron,
@@ -3527,6 +3538,26 @@ def build_gateway_runtime(
         whatsapp_session_history_limit=config.channels.whatsapp.session_history_limit,
         whatsapp_session_history_limit_group=config.channels.whatsapp.session_history_limit_group,
     )
+    from yeoman_gateway.knowledge import world_facts
+    world_facts.worker = None
+    world_facts.existing_facts = None
+    if knowledge_service is not None and knowledge_service._store.query_one(
+        "SELECT 1 FROM sqlite_master WHERE name='knowledge_world_facts'"
+    ):
+        world_facts.existing_facts = world_facts.WorldFacts(knowledge_service._store)
+    if config.knowledge.verified_findings == "on" and knowledge_service is not None:
+        from yeoman_gateway.knowledge import world_facts
+        from yeoman_gateway.knowledge._capture_worker import StatementExtractor
+        route = ("knowledge.verified_extract" if config.models.routes.get("knowledge.verified_extract")
+                 else "memory.capture.extract")
+        extractor = StatementExtractor(config=config, route_key=route)
+        world_facts.worker = world_facts.VerifiedWorker(
+            world_facts.WorldFacts(knowledge_service._store),
+            extractor._provider, extractor._model,
+            threshold=config.knowledge.verified_findings_min_confidence,
+            queue_size=config.knowledge.verified_findings_queue_size,
+            deadline=config.knowledge.verified_findings_deadline_seconds,
+        )
     from yeoman_gateway.reception.stance import StanceBounds, StanceNotesReader
 
     def _live_reception_tuning(channel: str, chat_id: str) -> bool:
@@ -3771,6 +3802,21 @@ def build_gateway_runtime(
         return None
 
     history_projector = build_history_projector(config, channels)
+    if world_facts.worker is not None:
+        verified_worker = world_facts.worker
+        async def _publish_world_fact(fact: dict[str, Any], supersede: tuple[str, ...]) -> None:
+            from yeoman_gateway.history.context import history_refreshed_turn
+            from yeoman_gateway.history.queries import HistoryQueries
+            async with history_refreshed_turn(history_projector) as snapshot:
+                if fact['channel'] == 'whatsapp' and not world_facts.source_visible(
+                    HistoryQueries(snapshot), fact['chat_id'], fact['origin_event_id']
+                ):
+                    verified_worker.facts.invalidate([fact['origin_event_id']])
+                    logger.info('world_fact_write origin={} outcome=dropped:source_missing chat={}', fact['origin'], fact['chat_id'])
+                    return
+                verified_worker.facts.write(**fact, supersede=supersede)
+        verified_worker.publisher = _publish_world_fact
+
     if channels.processing_signals is not None:
         channels.processing_signals._history_projector = history_projector
         channels.processing_signals._history_knowledge = knowledge_service

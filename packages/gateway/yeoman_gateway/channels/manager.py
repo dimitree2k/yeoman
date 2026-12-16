@@ -336,7 +336,10 @@ class ChannelManager:
                             len(msg.media or []),
                             len(msg.content or ""),
                         )
-                        await channel.send(msg)
+                        reported = await channel.send(msg)
+                        if isinstance(reported, dict) and (reported.get("provider_message_id") or reported.get("client_message_id")):
+                            from yeoman_gateway.knowledge.world_facts import delivered
+                            delivered(msg.metadata)
                         logger.debug(
                             "Outbound dispatch success channel={} chat={}",
                             msg.channel,

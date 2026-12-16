@@ -826,6 +826,7 @@ class LLMResponder(ResponderPort):
         people: PeopleResolver | None = None,
         knowledge_sources: object | None = None,
         group_reply_recall: bool = False,
+        chat_knowledge_recall: Callable[[str, str], bool] | None = None,
         telemetry: TelemetryPort | None = None,
         security: SecurityPort | None = None,
         owner_alert_resolver: "Callable[[str], list[str]] | None" = None,
@@ -873,6 +874,7 @@ class LLMResponder(ResponderPort):
         self.knowledge = knowledge
         self.people = people
         self._group_reply_recall = bool(group_reply_recall)
+        self._chat_knowledge_recall = chat_knowledge_recall
         #: Proof owner for archived turn sources.  Retained for the compositions that
         #: still inject it; registration itself goes through the public facade so the
         #: responder never needs the module's private authority types.
@@ -1319,11 +1321,18 @@ class LLMResponder(ResponderPort):
         direct publish. The principal comes from the turn context, never from tool
         arguments.
         """
+        from yeoman_gateway.knowledge import world_facts
+        evidence_job = world_facts.current_job.get()
+        if isinstance(evidence_job, dict) and (message.channel, message.chat_id) == (
+            evidence_job['channel'], evidence_job['chat_id']
+        ):
+            message.metadata["_verified_evidence"] = evidence_job
         dispatcher = self._managed_outbound_dispatcher()
         if dispatcher is None:
             await self.bus.publish_outbound(message)
             return
         await dispatcher(message)
+        world_facts.delivered(message.metadata)
 
     def _managed_outbound_dispatcher(self):
         router = self._effect_router
@@ -2607,6 +2616,15 @@ class LLMResponder(ResponderPort):
                                 arguments=tool_call.arguments,
                                 result=result,
                             )
+                        from yeoman_gateway.knowledge.world_facts import successful_result
+                        evidence_job = (current_metadata or {}).get("_verified_evidence")
+                        if isinstance(evidence_job, dict) and tool_call.name in {
+                            "web_search", "web_fetch", "fact_check", "market_quote",
+                            "market_intelligence", "deep_research"
+                        } and isinstance(result, str) and successful_result(result):
+                            evidence_results = evidence_job["results"]
+                            if len(evidence_results) < 12:
+                                evidence_results.append((tool_call.name, result[:16000]))
                         tool_result_for_model = result
                         if tool_call.name == "market_intelligence":
                             market_contract_active = True
@@ -3684,7 +3702,7 @@ class LLMResponder(ResponderPort):
             )
         if (
             members is None
-            and getattr(self, "_group_reply_recall", False)
+            and self._knowledge_recall_mode(channel, chat_id) != "off"
             and snapshot is not None
         ):
             # Group recall is gated on a *proven* roster from the archive, the same
@@ -3713,6 +3731,17 @@ class LLMResponder(ResponderPort):
             is_direct=is_direct,
             owner=bool(is_owner),
         )
+
+    def _knowledge_recall_mode(self, channel: str, chat_id: str) -> str:
+        if getattr(self, "_group_reply_recall", False):
+            return "global"
+        checker = getattr(self, "_chat_knowledge_recall", None)
+        try:
+            if checker is not None and checker(channel, chat_id):
+                return "chat"
+        except Exception:  # noqa: BLE001 - policy failures must fail closed
+            pass
+        return "off"
 
     def _knowledge_statement_context(
         self,
@@ -3807,7 +3836,18 @@ class LLMResponder(ResponderPort):
             group_wide=not context.is_direct,
             require_match=True,
         )
-        return str(result.text)
+        logger.debug(
+            "knowledge_reply_recall chat={} mode={} chars={}",
+            chat_id,
+            "direct" if context.is_direct else self._knowledge_recall_mode(channel, chat_id),
+            len(str(result.text)),
+        )
+        from yeoman_gateway.knowledge import world_facts
+        extra = ""
+        if context.is_direct or (context.recipient_principals is not None
+                                and self._knowledge_recall_mode(channel, chat_id) != "off"):
+            extra = world_facts.recall(channel, chat_id, query)
+        return "\n".join(part for part in (extra, str(result.text)) if part)[:4000] if extra else str(result.text)
 
     def _knowledge_owner_scope(self, context: Any) -> bool:
         """Whether this reply may resolve owner targets and widen the candidate set.
@@ -3879,6 +3919,24 @@ class LLMResponder(ResponderPort):
 
     @override
     async def generate_reply(
+        self, event: InboundEvent, decision: PolicyDecision, *,
+        session_key: str | None = None, history_snapshot: HistorySnapshot | None = None,
+    ) -> str | None:
+        from yeoman_gateway.knowledge import world_facts
+        token = world_facts.current_job.set(None)
+        try:
+            result = await self._generate_reply_with_evidence(
+                event, decision, session_key=session_key, history_snapshot=history_snapshot)
+            job = world_facts.current_job.get()
+            if isinstance(job, dict):
+                job["completed"] = True
+                if job.get("_delivery_confirmed"):
+                    world_facts.delivered({"_verified_evidence": job})
+            return result
+        finally:
+            world_facts.current_job.reset(token)
+
+    async def _generate_reply_with_evidence(
         self,
         event: InboundEvent,
         decision: PolicyDecision,
@@ -3897,6 +3955,15 @@ class LLMResponder(ResponderPort):
         # previous chat-scoped derivation stays byte-identical.
         session_key = session_key or f"{route_channel}:{route_chat_id}"
         metadata = self._metadata_for_event(event)
+        from yeoman_gateway.knowledge import world_facts
+        if world_facts.worker is not None:
+            job: dict[str, Any] = {"channel": route_channel, "chat_id": route_chat_id,
+                   "origin_event_id": world_facts.origin_key(route_channel, route_chat_id, event.message_id), "question": event.content, "results": []}
+            job["completed"] = False
+            world_facts.current_job.set(job)
+            metadata["_verified_evidence"] = job
+            event.raw_metadata["_verified_evidence"] = job
+
         if "reply_budget" not in metadata and decision.reply_budget:
             state_raw = metadata.get("conversation_state")
             state = state_raw if isinstance(state_raw, dict) else {}
@@ -4468,6 +4535,13 @@ class LLMResponder(ResponderPort):
         ) or ""
 
     async def aclose(self) -> None:
+        from yeoman_gateway.knowledge import world_facts
+        if world_facts.worker is not None and world_facts.worker.task is not None:
+            world_facts.worker.task.cancel()
+            try:
+                await world_facts.worker.task
+            except asyncio.CancelledError:
+                pass
         exec_tool = self.tools.get("exec")
         if isinstance(exec_tool, ExecTool):
             await exec_tool.aclose()

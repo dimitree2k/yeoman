@@ -240,6 +240,13 @@ async def control_projector(projector: HistoryProjector, operation: str,
         await projector.rebuild(reason='owner_request', mutation=mutation)
         # Purge's detailed file receipts stay private; the socket only carries aggregates.
         if operation == 'purge':
+            from yeoman_gateway.knowledge import world_facts
+            if world_facts.worker is not None or world_facts.existing_facts is not None:
+                snapshot = await projector.read_turn()
+                try:
+                    world_facts.reconcile_purge(snapshot)
+                finally:
+                    snapshot.close()
             counts = {k: v for k, v in counts.items() if isinstance(v, int)}
         return {'status': 'ok', **counts}
     except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:

@@ -925,6 +925,13 @@ class KnowledgeStore:
                 raise
             self._conn.commit()
 
+    def ensure_world_fact_schema(self) -> None:
+        from yeoman_gateway.knowledge.world_facts import SCHEMA
+
+        with self.transaction():
+            for statement in SCHEMA:
+                self._conn.execute(statement)
+
     def ensure_group_digest_schema(self) -> None:
         """Create the group digest tables if missing; never touches an existing table."""
         with self.transaction():

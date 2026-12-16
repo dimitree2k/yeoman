@@ -423,6 +423,8 @@ class ChatPolicy(PolicyModel):
     group_reminders: bool = Field(default=False, alias="groupReminders")
     #: Opt-in switch for the decisions tool; off unless a chat or channel enables it.
     decisions: bool = False
+    #: Group reply recall opt-in when the global Knowledge recall switch is off.
+    knowledge_recall: bool = Field(default=False, alias="knowledgeRecall")
     #: Opt-in switch for reception measurement (sentiment.db); off unless a chat enables it.
     reception_metrics: bool = Field(default=False, alias="receptionMetrics")
     #: Opt-in switch for reception self-tuning (stance notes and lessons). It only has an
@@ -457,6 +459,8 @@ class ChatPolicyOverride(PolicyModel):
     polls: bool | None = None
     group_reminders: bool | None = Field(default=None, alias="groupReminders")
     decisions: bool | None = None
+    #: Per-chat group reply Knowledge recall opt-in; membership proof remains mandatory.
+    knowledge_recall: bool | None = Field(default=None, alias="knowledgeRecall")
     #: Per-chat reception measurement opt-in; the owner sets it for selected groups.
     reception_metrics: bool | None = Field(default=None, alias="receptionMetrics")
     #: Per-chat reception self-tuning opt-in; effective only beside ``receptionMetrics``.

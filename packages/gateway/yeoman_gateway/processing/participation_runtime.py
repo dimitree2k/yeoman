@@ -2433,13 +2433,19 @@ class ParticipationRuntime:
         context: Mapping[str, Any],
     ) -> bool:
         """Refresh selected evidence before a decision, draft, or effect boundary."""
-        selection = _selected_knowledge(context)
+        from yeoman_gateway.knowledge import world_facts
+        if "_world_fact_query" in context:
+            fresh = world_facts.recall(opportunity.channel, opportunity.chat_id, str(context["_world_fact_query"]))
+            if fresh != context.get("_world_fact_text", ""):
+                raise ParticipationBlockedError("knowledge_changed")
+        selection = (context.get("_knowledge_selection") if context.get("_world_fact_text")
+                     else _selected_knowledge(context))
         if selection is None:
             if str(context.get("selected_knowledge_text") or "").strip():
                 raise ParticipationBlockedError("knowledge_revalidation_failed")
             return False
         text = str(getattr(selection, "text", "") or "")
-        if not text:
+        if not text and not context.get("_world_fact_text"):
             return False
         if self._revalidate_knowledge is None:
             raise ParticipationBlockedError("knowledge_revalidation_failed")
@@ -2449,7 +2455,7 @@ class ParticipationRuntime:
             raise
         except Exception as exc:  # noqa: BLE001 - lost authority invalidates influenced work
             raise ParticipationBlockedError("knowledge_revalidation_failed") from exc
-        if updated is None or not hasattr(updated, "text"):
+        if updated is None or not hasattr(updated, "text") or str(getattr(updated, "reason", "")) in {"denied", "error"}:
             raise ParticipationBlockedError("knowledge_revalidation_failed")
         if isinstance(context, dict):
             context["knowledge_revalidated"] = True
@@ -2474,6 +2480,11 @@ class ParticipationRuntime:
                 context["knowledge_selection_status"] = "empty"
                 context["knowledge_selected_count"] = 0
                 context["knowledge_rendered_chars"] = 0
+        if changed and isinstance(context, dict) and context.get("_world_fact_text"):
+            context["selected_knowledge_text"] = (
+                str(context["_world_fact_text"]) + "\n" + str(context.get("selected_knowledge_text") or "")
+            )[:1200]
+            context["knowledge_rendered_chars"] = len(str(context["selected_knowledge_text"]))
         return changed
 
     async def _fresh_comment_state(
