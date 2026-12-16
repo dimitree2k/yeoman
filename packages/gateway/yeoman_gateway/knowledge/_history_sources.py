@@ -311,6 +311,22 @@ class HistoryKnowledgeSources:
         self._verification[key] = (state, source, audience, contact)
         return source
 
+    def verify_source_any_audience(self, source: SourceRef) -> bool:
+        """Provenance and attribution proof without requiring a known audience.
+
+        Only the owner-everything lookup (owner decision 2026-12-16) may use this.
+        """
+        if self.verify_source(source):
+            return True
+        if self.allow_unknown or is_legacy_node(source.event_id) or source.channel != 'whatsapp':
+            return False
+        view = getattr(self, '_any_audience_view', None)
+        if view is None or view.queries is not self.queries:
+            view = HistoryKnowledgeSources(self.queries, self.compatibility, self.ledger,
+                                           self.legacy_authority, allow_unknown=True)
+            self._any_audience_view = view
+        return view.verify_source(source)
+
     def verify_source(self, source: SourceRef) -> bool:
         if is_legacy_node(source.event_id):
             return self._node_source(*source.key) == source

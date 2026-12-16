@@ -651,7 +651,13 @@ class RetrievalEngine:
             from yeoman_gateway.knowledge._history_sources import is_legacy_node
 
             def permits_owner_lookup(source: SourceRef, status: str) -> bool:
-                if source.channel != "whatsapp" or not scope.sources.verify_source(source):
+                if source.channel != "whatsapp":
+                    return False
+                if getattr(self, "owner_lookup_all_chats", False):
+                    # Owner decision 2026-12-16: an explicit owner-DM lookup has no group
+                    # restriction - any archived chat, member or not, audience proven or not.
+                    return status == "active" and scope.sources.verify_source_any_audience(source)
+                if not scope.sources.verify_source(source):
                     return False
                 audience = scope.sources.evidence_audience(source, basis="")
                 # A legacy row the cutover never reconciled keeps its author-only shape: no
@@ -695,10 +701,6 @@ class RetrievalEngine:
                         for spelling in principal_spellings(principal)
                     )
 
-                if getattr(self, "owner_lookup_all_chats", False):
-                    # Owner decision 2026-12-16: an explicit owner-DM lookup may use any chat
-                    # Arvid archived, member or not, but only with a proven source audience.
-                    return audience is not None and audience.status == "known"
                 # Cross-chat rights require both source-time audience and current roster proof.
                 audience_contacts = (
                     {principal for principal in audience.members

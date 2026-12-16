@@ -58,6 +58,14 @@ def test_gold_owner_digest_known_and_unknown(tmp_path, monkeypatch, source_id):
         case_type='unasked_owner_dm', expected_facts=[], expected_outcome='nothing_injected')]))
     assert not gold.recall_items(unasked, knowledge_db=k, people_db=p, history_db=h,
                                  consolidation_recall='on')[0].statement_ids
+    # Owner decision 2026-12-16: with ownerLookupAllChats the owner's explicit DM lookup
+    # also reads the unknown-audience fact; an unasked owner DM still gets nothing.
+    everything = gold.recall_items(cases, knowledge_db=k, people_db=p, history_db=h,
+                                   consolidation_recall='on', owner_lookup_all_chats=True)[0]
+    assert {s.event_id for s in everything.source_refs} == {source_id, 'unknown'}
+    assert gold.score_item(unknown_fact, everything)['facts_found'] == 1
+    assert not gold.recall_items(unasked, knowledge_db=k, people_db=p, history_db=h,
+                                 consolidation_recall='on', owner_lookup_all_chats=True)[0].statement_ids
 
 
 def test_shared_defaults_use_measured_batch_cap():
