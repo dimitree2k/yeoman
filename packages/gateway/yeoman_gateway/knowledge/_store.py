@@ -925,6 +925,19 @@ class KnowledgeStore:
                 raise
             self._conn.commit()
 
+    def ensure_consolidation_schema(self) -> None:
+        """Add the consolidation checkpoint cache, including on frozen schema 3 stores."""
+        with self.transaction():
+            self._conn.execute("""CREATE TABLE IF NOT EXISTS knowledge_consolidation_state (
+                person_id TEXT PRIMARY KEY,
+                watermark_sent_ms INTEGER NOT NULL DEFAULT 0,
+                watermark_message_id TEXT NOT NULL DEFAULT '',
+                digest_statement_id TEXT,
+                runs INTEGER NOT NULL DEFAULT 0,
+                last_run_ms INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT
+            )""")
+
     def ensure_world_fact_schema(self) -> None:
         from yeoman_gateway.knowledge.world_facts import SCHEMA
 

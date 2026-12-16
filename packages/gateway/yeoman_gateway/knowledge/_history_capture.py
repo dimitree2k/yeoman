@@ -376,11 +376,14 @@ class HistoryCaptureWorker(StatementCaptureWorker):
                  producer: HistoryCaptureProducer,
                  extractor: Callable[[Sequence[ObservedEvent]], Iterable[StatementDraft]],
                  max_jobs: int = 20, poll_seconds: float = 5.0, stale_ms: int = 600_000,
-                 max_attempts: int = 3, retry_delay_ms: int = 60_000) -> None:
+                 max_attempts: int = 3, retry_delay_ms: int = 60_000, legacy_capture: bool = True) -> None:
         super().__init__(knowledge=knowledge, processing=None, extractor=extractor,
                          max_jobs=max_jobs, poll_seconds=poll_seconds, stale_ms=stale_ms,
                          max_attempts=max_attempts, retry_delay_ms=retry_delay_ms)
         self.projector, self.producer = projector, producer
+        self.legacy_capture = legacy_capture
+        self.consolidation_settings: Any | None = None
+        self.consolidation_extractor: Any = None
         self._task: asyncio.Task[None] | None = None
         self._pass_lock = asyncio.Lock()
         self._cancel = threading.Event()
@@ -456,7 +459,7 @@ class HistoryCaptureWorker(StatementCaptureWorker):
                     " JOIN knowledge_history_capture h ON h.job_id=j.job_id"
                     " WHERE j.state='queued' AND j.due_ms<=? ORDER BY j.due_ms,j.job_id LIMIT ?",
                     (now_ms, self._max_jobs)))
-            jobs = await self.projector.worker_snapshot(discover)
+            jobs = await self.projector.worker_snapshot(discover) if self.legacy_capture else ()
             for job_id in jobs:
                 if self._cancel.is_set():
                     break
@@ -565,6 +568,8 @@ class HistoryCaptureWorker(StatementCaptureWorker):
                     # Publication failures propagate; stale recovery retries the entire atomic batch.
                     self._requeue(record.job_id, now_ms=now_ms, reason="capture_failed")
                     raise
+            from yeoman_gateway.knowledge._consolidation_schedule import run_live_pass
+            await run_live_pass(self, now_ms=now_ms)
             return report
 
     def _job_outcome(self, job_id: str, outcome: str) -> None:

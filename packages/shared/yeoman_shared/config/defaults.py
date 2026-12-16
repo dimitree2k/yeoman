@@ -172,7 +172,16 @@ DEFAULT_WHATSAPP_REPLY_CONTEXT: dict[str, Any] = {
     "session_history_limit_group": 20,
 }
 
+DEFAULT_CONSOLIDATION: dict[str, Any] = {
+    "mode": "off", "messages_per_run": 40, "persons_per_night": 20,
+    "token_budget": None, "runtime_budget_seconds": None,
+    "route": "knowledge.consolidate", "consolidation_weights_version": "consolidation/1",
+    "default_half_life_days": 180, "holdings_half_life_days": 60,
+    "plans_half_life_days": 60, "stable_personal_half_life_days": 1095,
+}
+
 DEFAULT_KNOWLEDGE: dict[str, Any] = {
+    "consolidation": DEFAULT_CONSOLIDATION,
     # Off by default: the consolidated store is opted in only after a verified
     # offline migration produced it (see the private cutover runbook).
     "enabled": False,

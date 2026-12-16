@@ -172,7 +172,7 @@ def principal_identifier(principal: str) -> str | None:
     return value if _principal(value) == principal else None
 
 
-def _proof(queries: HistoryQueries, message_id: str, *, legacy_alias: bool = False) -> tuple[dict[str, Any], str, str, EvidenceAudience] | None:
+def _proof(queries: HistoryQueries, message_id: str, *, legacy_alias: bool = False, allow_unknown: bool = False) -> tuple[dict[str, Any], str, str, EvidenceAudience] | None:
     row = queries.message(message_id)
     if (row is None or row['sent_ms'] is None or row['time_certainty'] not in ('native', 'provider_timestamp')
             or row['direction'] != 'in'
@@ -190,7 +190,7 @@ def _proof(queries: HistoryQueries, message_id: str, *, legacy_alias: bool = Fal
             or queries.terminal(row['sender_contact_id']) != contact):
         return None
     audience = queries.audience(message_id)
-    if audience.status == 'unknown' and not legacy_alias:
+    if audience.status == 'unknown' and not legacy_alias and not allow_unknown:
         return None
     return row, principal, contact, audience
 
@@ -212,14 +212,15 @@ def _alias_audience(legacy: EvidenceAudience, historical: EvidenceAudience, *,
 
 class HistoryKnowledgeSources:
     def __init__(self, queries: HistoryQueries, compatibility: Mapping[tuple[str, int], HistorySourceAlias],
-                 ledger: HistorySourceLedger, legacy_authority: SourceAuthority):
+                 ledger: HistorySourceLedger, legacy_authority: SourceAuthority, *, allow_unknown: bool = False):
+        self.allow_unknown = allow_unknown
         self.queries, self.compatibility = queries, compatibility
         self.ledger, self.legacy_authority = ledger, legacy_authority
         self._verification: dict[tuple[str, int], tuple[Any, SourceRef | None, EvidenceAudience | None, str | None]] = {}
 
     def issue(self, message_id: str) -> SourceRef:
         self._verification.clear()
-        proof = _proof(self.queries, message_id)
+        proof = _proof(self.queries, message_id, allow_unknown=self.allow_unknown)
         if proof is None:
             raise KnowledgeError('denied_unknown_basis', 'history source lacks temporal attribution/audience proof')
         row, principal, contact, audience = proof
@@ -290,13 +291,16 @@ class HistoryKnowledgeSources:
         fingerprint = alias.content_fingerprint if alias else record.content_fingerprint
         owner = alias.author_contact_id if alias else record.author_contact_id
         audience = alias.audience if alias else record.audience
-        proof = _proof(self.queries, message_id, legacy_alias=alias is not None)
+        proof = _proof(self.queries, message_id, legacy_alias=alias is not None, allow_unknown=self.allow_unknown)
         if proof is None or fingerprint != self.queries.content_fingerprint(message_id):
             return None
         row, principal, contact, historical = proof
         if (_author_contact(self.queries, source.author_principal, at_ms=row['sent_ms'], time_basis=row['time_certainty']) != contact or source.occurred_at_ms != row['sent_ms']
                 or source.chat_id != row['chat_id'] or self.queries.terminal(owner) != contact):
             return None
+        if self.allow_unknown and alias is None and audience.status == historical.status == 'unknown':
+            self._verification[key] = (state, source, audience, contact)
+            return source
         if audience.status == 'unknown':
             return None
         if historical.status == 'unknown' and (alias is None or alias.audience_basis != 'legacy_proof'):

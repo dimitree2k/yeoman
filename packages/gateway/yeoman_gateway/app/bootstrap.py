@@ -781,7 +781,10 @@ def build_statement_capture(
     """
     if knowledge is None:
         return None
-    if not bool(getattr(config.knowledge, "capture_enabled", False)):
+    from yeoman_gateway.knowledge.api import KnowledgeService
+    history_knowledge = cast(KnowledgeService, knowledge)
+    history_knowledge.consolidation_mode = config.knowledge.consolidation.mode
+    if not bool(getattr(config.knowledge, "capture_enabled", False)) and config.knowledge.consolidation.mode == "off":
         return None
 
     from yeoman_gateway.knowledge._capture_worker import StatementExtractor
@@ -794,7 +797,7 @@ def build_statement_capture(
         max_waiting=int(getattr(knowledge_cfg, "capture_max_waiting", 64)),
     )
     try:
-        extractor = StatementExtractor(config=config)
+        extractor = StatementExtractor(config=config) if config.knowledge.capture_enabled else (lambda items: [])
     except Exception:
         logger.exception("statement capture extractor unavailable; promotion stays off")
         return None
@@ -805,16 +808,21 @@ def build_statement_capture(
     )
     if projector is None:
         raise HistoryPaused("capture_projector_required")
-    from yeoman_gateway.knowledge.api import KnowledgeService
-    history_knowledge = cast(KnowledgeService, knowledge)
     history_producer = HistoryCaptureProducer(history_knowledge, **settings)
-    return HistoryCaptureWorker(
+    history_knowledge.consolidation_mode = config.knowledge.consolidation.mode
+    worker = HistoryCaptureWorker(
         projector=projector,
         knowledge=history_knowledge,
         producer=history_producer,
         extractor=extractor,
         poll_seconds=float(getattr(knowledge_cfg, "capture_poll_seconds", 5.0)),
+        legacy_capture=bool(knowledge_cfg.capture_enabled),
     )
+    if knowledge_cfg.consolidation.mode != "off":
+        from yeoman_gateway.knowledge._consolidation_extract import ConsolidationExtractor
+        worker.consolidation_settings = knowledge_cfg.consolidation
+        worker.consolidation_extractor = ConsolidationExtractor(config)
+    return worker
 
 
 def _build_reaction_action(

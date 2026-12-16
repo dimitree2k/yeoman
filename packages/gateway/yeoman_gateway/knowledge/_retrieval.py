@@ -263,6 +263,7 @@ class RetrievalEngine:
         from yeoman_gateway.knowledge._embedding_index import EmbeddingIndex
         self._embedding_index = EmbeddingIndex(owner=store)
         self._embedding_failure_logged = False
+        self.consolidation_mode: str = "off"
 
     # ── context validation ───────────────────────────────────────────────────
 
@@ -345,6 +346,9 @@ class RetrievalEngine:
             "(s.valid_until_ms IS NULL OR s.valid_until_ms > ?)",
             "(s.valid_from_ms <= ?)",
         ]
+        # Consolidated person facts have their own digest reader. Keeping them out
+        # of this candidate window also preserves world/tool-fact queries in on mode.
+        clauses.append("s.extractor_version <> 'consolidate/1'")
         params: list[Any] = [
             self.workspace_id,
             *visibility_params,
