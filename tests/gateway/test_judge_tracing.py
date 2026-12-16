@@ -66,7 +66,7 @@ def _opportunity() -> ParticipationOpportunity:
 
 async def test_successful_decision_is_traced(calls) -> None:
     judge = ParticipationJudge(
-        client=_Client('{"action": "silence", "intent": "initiate", "reason": "q"}')
+        client=_Client('{"action": "silence", "intent": "initiate", "reason": "q", "verification": "none", "check_claim": ""}')
     )  # type: ignore[arg-type]
     await judge.decide(_opportunity(), CONTEXT)
 

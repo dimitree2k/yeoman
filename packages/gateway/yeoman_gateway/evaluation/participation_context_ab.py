@@ -510,6 +510,7 @@ async def _judge_variant(
     record.update(
         status="decided",
         action=decision.action,
+        verification=decision.verification,
         intent=decision.intent,
         emoji=decision.emoji,
         target_message_id=decision.target_message_id,

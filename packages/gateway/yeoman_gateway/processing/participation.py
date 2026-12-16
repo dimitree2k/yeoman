@@ -124,9 +124,20 @@ JUDGE_SYSTEM_PROMPT = (
     '  "contribution_type": "<allowed action type or null>",\n'
     '  "purpose": "<internal instruction for the writer, max 240 characters>",\n'
     '  "emoji": "<exactly one allowed emoji or null>",\n'
-    '  "closes_exchange": true | false\n'
+    '  "closes_exchange": true | false,\n'
+    '  "verification": "none" | "needed",\n'
+    '  "check_claim": "<single concrete claim to verify, max 240 characters; empty for none>"\n'
     "}\n"
     "Rules:\n"
+    "- Your world knowledge may be many months out of date. You know what a message "
+    "claims, not whether it is true. Recent or changing facts (people alive/dead, "
+    "prices, listings, launches, laws, announcements, or what a link/article says) "
+    "are unknown unless the shown context supports them.\n"
+    "- For action=comment set verification=needed whenever the comment would assert, "
+    "correct, confirm or deny an outside-world factual claim not fully supported by "
+    "the shown chat text, link description or Knowledge block. Give the single concrete "
+    "claim in check_claim. Jokes/opinions asserting no outside fact use none and an "
+    "empty check_claim. For any action other than comment use none and an empty claim.\n"
     "- Write reading first: what the newest message actually says or shows and its "
     "tone (sincere, frustrated, informative, ironic, joking, ...). Decide action and "
     "emoji from that reading, never from the format alone: a meme, image or link is "
@@ -225,6 +236,8 @@ JUDGE_RESPONSE_FORMAT: dict[str, Any] = {
                 "reading": {"type": "string"},
                 "added_value": {"type": "string"},
                 "restates_chat": {"type": "boolean"},
+                "verification": {"type": "string", "enum": ["none", "needed"]},
+                "check_claim": {"type": "string", "maxLength": 240},
                 "action": {"type": "string", "enum": ["silence", "react", "comment"]},
                 "intent": {"type": "string", "enum": ["direct", "continue", "initiate"]},
                 "reason": {"type": "string"},
@@ -239,7 +252,7 @@ JUDGE_RESPONSE_FORMAT: dict[str, Any] = {
             "required": [
                 "reading", "added_value", "restates_chat", "action", "intent", "reason",
                 "evidence_ids", "anchor_message_id", "target_message_id", "contribution_type", "purpose", "emoji",
-                "closes_exchange",
+                "closes_exchange", "verification", "check_claim",
             ],
             "additionalProperties": False,
         },
@@ -445,6 +458,8 @@ class ParticipationDecision:
     #: empty value (or ``restates_chat``) turns an unaddressed comment into silence.
     added_value: str = ""
     restates_chat: bool = False
+    verification: Literal["none", "needed"] = "none"
+    check_claim: str = ""
     evidence_ids: tuple[str, ...] = ()
     anchor_message_id: str | None = None
     target_message_id: str | None = None
@@ -774,7 +789,10 @@ class ParticipationJudge:
         self, opportunity: ParticipationOpportunity, view: "_JudgeContext"
     ) -> list[dict[str, str]]:
         actions, intents = self._offered(view)
-        system = JUDGE_SYSTEM_PROMPT + (JUDGE_MEME_RULES if view.offers_images else "")
+        from yeoman_gateway.agent.context import ContextBuilder
+
+        system = (JUDGE_SYSTEM_PROMPT + "\n" + ContextBuilder._build_temporal_grounding()
+                  + (JUDGE_MEME_RULES if view.offers_images else ""))
         return [
             {"role": "system", "content": system},
             {
@@ -863,6 +881,15 @@ class ParticipationJudge:
         if action not in set(view.allowed_actions):
             raise ParticipationDecisionError("invalid_response", detail="action_not_allowed")
 
+        verification = payload.get("verification") if action == "comment" else "none"
+        claim = payload.get("check_claim") if action == "comment" else ""
+        if not isinstance(verification, str) or verification not in {"none", "needed"} or not isinstance(claim, str) or len(claim) > 240:
+            raise ParticipationDecisionError("invalid_response", detail="invalid_verification")
+        claim = claim.strip()
+        if action != "comment":
+            verification, claim = "none", ""
+        elif (verification == "needed" and not claim) or (verification == "none" and claim):
+            raise ParticipationDecisionError("invalid_response", detail="invalid_check_claim")
         reason = _bounded_text(payload.get("reason"), MAX_REASON_CHARS)
         reading = _bounded_text(payload.get("reading"), MAX_READING_CHARS)
         added_value = _bounded_text(payload.get("added_value"), MAX_ADDED_VALUE_CHARS)
@@ -1042,6 +1069,8 @@ class ParticipationJudge:
             emoji=emoji,
             closes_exchange=closes,
             meme=meme,
+            verification=verification,
+            check_claim=claim,
         )
 
 

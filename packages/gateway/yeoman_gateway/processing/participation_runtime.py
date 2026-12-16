@@ -89,7 +89,13 @@ class ParticipationDraftError(RuntimeError):
     """A stable, content-free failure from the draft-only writer."""
 
     def __init__(self, reason: str) -> None:
-        self.reason = reason if reason in {"provider_error", "timeout"} else "provider_error"
+        allowed = {"provider_error", "timeout"} | {
+            f"verification_failed:{why}" for why in (
+                "unclear", "timeout", "tool_error", "no_tools", "no_sources", "provider_error",
+                "invalid_response", "busy", "tool_call_cap", "tool_not_allowed",
+            )
+        }
+        self.reason = reason if reason in allowed else "provider_error"
         super().__init__(self.reason)
 
 
@@ -1652,7 +1658,7 @@ class ParticipationRuntime:
             )
         except ParticipationDraftError as exc:
             await self._release_comment(opportunity, effect_id, exc.reason)
-            await self._record(opportunity, "generation_failed", exc.reason)
+            await self._record(opportunity, "verification_failed" if exc.reason.startswith("verification_failed:") else "generation_failed", exc.reason)
             return {"status": "generation_failed", "reason": exc.reason}
         except HistoryPaused:
             raise
@@ -1729,11 +1735,28 @@ class ParticipationRuntime:
     ) -> str:
         """Draft the comment with the configured writer."""
         assert self._submission is not None
-        return await self._submission.generate_draft(
+        writer_context = dict(context)
+        writer_context.pop("verified_evidence", None)
+        if decision.verification == "needed":
+            verify = getattr(self._submission, "verify", None)
+            if verify is None:
+                logger.info(
+                    "participation_verification chat={} outcome=no_tools tool_calls=0 latency_ms=0 model=-",
+                    opportunity.chat_id,
+                )
+                raise ParticipationDraftError("verification_failed:no_tools")
+            result = await verify(opportunity=opportunity, decision=decision)
+            if result.verdict not in {"supported", "contradicted"} or not result.sources:
+                raise ParticipationDraftError(f"verification_failed:{result.reason or 'unclear'}")
+            writer_context["verified_evidence"] = result.render()
+        draft = await self._submission.generate_draft(
             opportunity=opportunity,
             decision=decision,
-            context=context,
+            context=writer_context,
         )
+        if isinstance(context, dict):
+            context.update({key: value for key, value in writer_context.items() if key != "verified_evidence"})
+        return draft
 
     async def _release_comment(self, opportunity: ParticipationOpportunity, effect_id: str, reason: str) -> None:
         await self._ledger.release_delivery(
@@ -2273,7 +2296,7 @@ class ParticipationRuntime:
                         initial_opportunity, effect_id, exc.reason
                     )
                     await self._record(
-                        current.opportunity, "generation_failed", exc.reason
+                        current.opportunity, "verification_failed" if exc.reason.startswith("verification_failed:") else "generation_failed", exc.reason
                     )
                     return {"status": "generation_failed", "reason": exc.reason}
                 except HistoryPaused:
@@ -2336,6 +2359,14 @@ class ParticipationRuntime:
                         decision=reevaluated,
                         context=current.context,
                     )
+                except ParticipationDraftError as exc:
+                    await self._release_comment(initial_opportunity, effect_id, exc.reason)
+                    await self._record(
+                        current.opportunity,
+                        "verification_failed" if exc.reason.startswith("verification_failed:") else "generation_failed",
+                        exc.reason,
+                    )
+                    return {"status": "generation_failed", "reason": exc.reason}
                 except HistoryPaused:
                     raise
                 except Exception as exc:  # noqa: BLE001 - release definite failure
@@ -2900,6 +2931,8 @@ def _max_reevaluations(snapshot: Mapping[str, Any]) -> int:
 def _decision_signature(decision: ParticipationDecision) -> tuple[object, ...]:
     return (
         str(decision.action),
+        decision.verification,
+        decision.check_claim,
         str(decision.intent),
         str(decision.purpose or ""),
         str(decision.contribution_type or ""),

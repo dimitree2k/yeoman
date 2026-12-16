@@ -201,7 +201,7 @@ async def test_newest_required_source_is_default_reaction_target(tmp_path: Path)
             response_format: dict[str, str] | None = None,
         ) -> str:
             del messages, max_tokens, response_format
-            return '{"action":"react","intent":"initiate","emoji":"👍"}'
+            return '{"action": "react", "intent": "initiate", "emoji": "👍", "verification": "none", "check_claim": ""}'
 
     decision = await ParticipationJudge(client=_Client(), allowed_emojis=("👍",)).decide(
         _opportunity("new"), context

@@ -243,6 +243,8 @@ def _meme_context(**overrides: object) -> dict[str, object]:
 
 def _answer(**fields: object) -> str:
     base: dict[str, object] = {
+        "verification": "none",
+        "check_claim": "",
         "reading": "joke about the goalkeeper",
         "action": "meme",
         "intent": "initiate",

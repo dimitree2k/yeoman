@@ -80,7 +80,7 @@ async def test_static_and_recording_clients_drive_the_real_judge(tmp_path: Path)
     [scenario] = load_scenario_file(_write(tmp_path, [_scenario()]))
     opportunity, context, _ = await build_today_judge_context(scenario)
     client = RecordingClient(
-        StaticClient('{"action": "silence", "intent": "initiate", "reason": "q"}')
+        StaticClient('{"action": "silence", "intent": "initiate", "reason": "q", "verification": "none", "check_claim": ""}')
     )
     decision = await make_judge(client, allowed_emojis=("👍",)).decide(opportunity, context)
     assert decision.action == "silence"

@@ -1498,6 +1498,30 @@ class _ParticipationSubmission:
         self._approval_tools = approval_tools
         self._policy_adapter = policy_adapter
 
+    async def verify(self, *, opportunity: object, decision: object) -> object:
+        from yeoman_gateway.processing.participation_verification import VerificationResult
+
+        verifier = getattr(self._responder, "verify_participation_claim", None)
+        if verifier is None:
+            logger.info(
+                "participation_verification chat={} outcome=no_tools tool_calls=0 latency_ms=0 model=-",
+                getattr(opportunity, "chat_id", ""),
+            )
+            return VerificationResult(reason="no_tools")
+        channel = str(getattr(opportunity, "channel", ""))
+        chat_id = str(getattr(opportunity, "chat_id", ""))
+        reply_profile = None
+        engine_provider = getattr(self._policy_adapter, "policy_engine", None)
+        if callable(engine_provider):
+            engine = engine_provider()
+            if engine is not None:
+                reply_profile = engine.resolve_policy(channel, chat_id).model_profile
+        result: object = await verifier(
+            claim=str(getattr(decision, "check_claim", "")), channel=channel,
+            chat_id=chat_id, reply_profile=reply_profile,
+        )
+        return result
+
     async def generate_draft(
         self, *, opportunity: object, decision: object, context: object
     ) -> str | None:

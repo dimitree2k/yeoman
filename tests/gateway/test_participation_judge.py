@@ -93,6 +93,8 @@ class _Client:
 
 def _payload(**overrides: object) -> str:
     payload: dict[str, object] = {
+        "verification": "none",
+        "check_claim": "",
         "action": "silence",
         "intent": "initiate",
         "reason": "nothing useful to add",
@@ -251,7 +253,7 @@ async def test_empty_response_raises_a_classified_failure() -> None:
     [
         ("not json at all", "invalid_response"),
         (json.dumps({"action": "shout", "intent": "initiate"}), "invalid_response"),
-        ('{"action": "comment", "intent": "initiate"}', "invalid_response"),
+        ('{"action": "comment", "intent": "initiate", "verification": "none", "check_claim": ""}', "invalid_response"),
     ],
 )
 async def test_malformed_or_unknown_responses_fail_closed(answer: str, reason: str) -> None:
@@ -1057,7 +1059,8 @@ async def test_writer_required_target_and_knowledge_budget_is_finalized_before_j
 @pytest.mark.asyncio
 async def test_judge_removes_whole_optional_entries_until_actual_request_fits() -> None:
     client = _Client(_payload())
-    judge = ParticipationJudge(client=client, allowed_emojis=(EMOJI,), max_input_tokens=1536)
+    budget = _prompt_tokens(_context(messages=[{"event_id": "m1", "sender": "Anna", "text": "required"}], current_source_ids=["m1"], anchors=[])) + 20
+    judge = ParticipationJudge(client=client, allowed_emojis=(EMOJI,), max_input_tokens=budget)
     context = _context(
         messages=[
             {"event_id": "m1", "sender": "Anna", "text": "required"},
@@ -1071,7 +1074,7 @@ async def test_judge_removes_whole_optional_entries_until_actual_request_fits() 
     request = "\n".join(message["content"] for message in client.calls[0])
     assert "required" in request
     assert "optional" not in request
-    assert judge._estimate_tokens(client.calls[0]) <= 1536
+    assert judge._estimate_tokens(client.calls[0]) <= budget
     assert context["judge_dropped_entry_ids"] == ["optional"]
 
 
@@ -1120,7 +1123,8 @@ async def test_judge_prompt_unchanged_without_group_state() -> None:
     empty = _Client(_payload())
     await ParticipationJudge(client=empty).decide(_opportunity(), _context(group_state_text=""))
     for client in (absent, empty):
-        assert client.calls[0][0]["content"] == JUDGE_SYSTEM_PROMPT
+        assert client.calls[0][0]["content"].startswith(JUDGE_SYSTEM_PROMPT)
+        assert "Current local datetime:" in client.calls[0][0]["content"]
         assert client.calls[0][1]["content"] == _EXPECTED_USER_PROMPT_WITHOUT_STATE
 
 

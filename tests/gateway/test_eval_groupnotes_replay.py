@@ -204,9 +204,9 @@ class JudgeClient:
         prompt = messages[-1]["content"]
         self.prompts.append(prompt)
         content = (
-            '{"action":"react","intent":"initiate","emoji":"👍","reason":"x"}'
+            '{"action": "react", "intent": "initiate", "emoji": "👍", "reason": "x", "verification": "none", "check_claim": ""}'
             if "[Group notes" in prompt
-            else '{"action":"silence","intent":"initiate","reason":"x"}'
+            else '{"action": "silence", "intent": "initiate", "reason": "x", "verification": "none", "check_claim": ""}'
         )
         return RouteReply(content=content, usage={"prompt_tokens": len(prompt) // 4},
                           model="fake", finish_reason="stop")

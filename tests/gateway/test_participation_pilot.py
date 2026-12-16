@@ -62,7 +62,7 @@ class _ScriptedClient:
     route_key = "participation.judge"
 
     def __init__(self, answer: dict[str, object]) -> None:
-        self._answer = answer
+        self._answer = {"verification": "none", "check_claim": "", **answer}
         self.calls = 0
 
     async def chat_with_usage(self, *args, **kwargs):

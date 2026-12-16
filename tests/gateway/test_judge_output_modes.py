@@ -129,7 +129,7 @@ async def test_judge_uses_the_client_mode() -> None:
         ):
             captured["response_format"] = response_format
             return RouteReply(
-                content='{"action": "silence", "intent": "initiate", "reason": "q"}',
+                content='{"action": "silence", "intent": "initiate", "reason": "q", "verification": "none", "check_claim": ""}',
                 finish_reason="stop",
             )
 
@@ -165,7 +165,7 @@ async def test_decide_sends_restricted_schema() -> None:
         ):
             captured["response_format"] = response_format
             return RouteReply(
-                content='{"action": "silence", "intent": "initiate", "reason": "q"}',
+                content='{"action": "silence", "intent": "initiate", "reason": "q", "verification": "none", "check_claim": ""}',
                 finish_reason="stop",
             )
 

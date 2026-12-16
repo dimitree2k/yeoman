@@ -122,8 +122,8 @@ class _FakeJudgeClient:
         self.prompts.append(prompt)
         conversation = "Conversation since" in prompt
         content = (
-            '{"action":"silence","intent":"initiate","reason":"x"}' if conversation
-            else '{"action":"react","intent":"initiate","emoji":"👍","reason":"x"}'
+            '{"action": "silence", "intent": "initiate", "reason": "x", "verification": "none", "check_claim": ""}' if conversation
+            else '{"action": "react", "intent": "initiate", "emoji": "👍", "reason": "x", "verification": "none", "check_claim": ""}'
         )
         return RouteReply(content=content, usage={"prompt_tokens": len(prompt) // 4},
                           model="fake", finish_reason="stop")
@@ -473,9 +473,9 @@ class _CyclingJudgeClient(_FakeJudgeClient):
         if action == "error":
             content = "not json"
         elif action == "react":
-            content = '{"action":"react","intent":"initiate","emoji":"👍","reason":"x"}'
+            content = '{"action": "react", "intent": "initiate", "emoji": "👍", "reason": "x", "verification": "none", "check_claim": ""}'
         else:
-            content = '{"action":"silence","intent":"initiate","reason":"x"}'
+            content = '{"action": "silence", "intent": "initiate", "reason": "x", "verification": "none", "check_claim": ""}'
         return RouteReply(content=content, usage={"prompt_tokens": len(prompt) // 4},
                           model="fake", finish_reason="stop")
 
