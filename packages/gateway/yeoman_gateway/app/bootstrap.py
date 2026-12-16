@@ -816,8 +816,8 @@ def build_statement_capture(
         producer=history_producer,
         extractor=extractor,
         poll_seconds=float(getattr(knowledge_cfg, "capture_poll_seconds", 5.0)),
+        legacy_capture=bool(knowledge_cfg.capture_enabled),
     )
-    worker.capture_enabled = bool(knowledge_cfg.capture_enabled)
     if knowledge_cfg.consolidation.mode != "off":
         from yeoman_gateway.knowledge._consolidation_extract import ConsolidationExtractor
         worker.consolidation_settings = knowledge_cfg.consolidation

@@ -429,7 +429,7 @@ class ConsolidationConfig(BaseModel):
     """
     model_config = ConfigDict(extra="forbid")
     mode: Literal["off", "shadow", "on"] = "off"
-    messages_per_run: int = Field(default=100, ge=1, le=500)
+    messages_per_run: int = Field(default=40, ge=1, le=500)
     persons_per_night: int = Field(default=20, ge=1, le=1000)
     token_budget: int | None = Field(default=None, ge=1)
     runtime_budget_seconds: float | None = Field(default=None, gt=0)

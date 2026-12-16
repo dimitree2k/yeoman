@@ -18,6 +18,7 @@ def test_additive_schema_idempotent(tmp_path):
 
 def test_input_selection(monkeypatch):
     from types import SimpleNamespace
+
     from yeoman_gateway.knowledge import _consolidation_inputs as inputs
     binding = SimpleNamespace(value='123@s.whatsapp.net', valid_from_ms=None, valid_until_ms=None)
     person = SimpleNamespace(identifiers=(binding,), contact_intervals=(), names=())
@@ -44,10 +45,11 @@ def test_input_selection(monkeypatch):
 
 def test_extraction_route_and_strict_json(monkeypatch):
     from types import SimpleNamespace
+
+    import pytest
     from yeoman_gateway.knowledge import _consolidation_extract as extract
     from yeoman_gateway.knowledge._consolidation import Unparseable
     from yeoman_gateway.knowledge._consolidation_inputs import PersonBatch
-    import pytest
     selected = []
     class Provider:
         async def chat(self, **kw):
@@ -69,13 +71,15 @@ def test_extraction_route_and_strict_json(monkeypatch):
 
 def _runner(tmp_path, monkeypatch, *, unknown=False):
     from types import SimpleNamespace
-    from tests.gateway.test_knowledge_source_registration import _Runtime, GROUP, SENDER, OTHER
-    from yeoman_gateway.knowledge._history_sources import HistoryKnowledgeSources
+
     from yeoman_gateway.history.queries import HistoryQueries
-    from yeoman_gateway.knowledge._consolidation_inputs import PersonBatch
     from yeoman_gateway.knowledge._consolidation import Evidence
+    from yeoman_gateway.knowledge._consolidation_inputs import PersonBatch
     from yeoman_gateway.knowledge._consolidation_run import PersonConsolidator
+    from yeoman_gateway.knowledge._history_sources import HistoryKnowledgeSources
+
     from tests.gateway.test_knowledge_consolidation import candidate
+    from tests.gateway.test_knowledge_source_registration import GROUP, OTHER, SENDER, _Runtime
     runtime = _Runtime(tmp_path, history_members=() if unknown else (SENDER, OTHER))
     runtime.project_message(chat_id=GROUP, message_id='synthetic')
     snapshot = runtime.history.snapshot()
@@ -154,7 +158,8 @@ def test_unparseable_retry_and_failure(tmp_path, monkeypatch):
 
 def test_digest_per_reader_and_modes(tmp_path, monkeypatch):
     from yeoman_gateway.knowledge.models import RecallQuery, TrustedReadContext
-    from tests.gateway.test_knowledge_source_registration import GROUP, SENDER, OTHER
+
+    from tests.gateway.test_knowledge_source_registration import GROUP, OTHER, SENDER
     runtime, snapshot, queries, source, runner = _runner(tmp_path, monkeypatch)
     service = runtime.knowledge
     try:
@@ -187,11 +192,12 @@ def test_digest_per_reader_and_modes(tmp_path, monkeypatch):
 
 
 def test_typed_config_defaults():
+    import pytest
     from pydantic import ValidationError
     from yeoman_shared.config.schema import KnowledgeConfig
-    import pytest
     config = KnowledgeConfig()
     assert config.consolidation.mode == 'off'
+    assert config.consolidation.messages_per_run == 40
     assert config.consolidation.token_budget is None
     assert config.consolidation.stable_personal_half_life_days == 1095
     with pytest.raises(ValidationError):
@@ -201,7 +207,6 @@ def test_typed_config_defaults():
 
 
 def test_backfill_eligibility_and_order(tmp_path):
-    from types import SimpleNamespace
     from yeoman_gateway.knowledge._consolidation import Evidence
     from yeoman_gateway.knowledge._consolidation_inputs import PersonBatch
     from yeoman_gateway.knowledge._consolidation_schedule import eligible
@@ -221,8 +226,9 @@ def test_backfill_eligibility_and_order(tmp_path):
 
 
 def test_cli_live_refusal_before_io():
-    import pytest
     from pathlib import Path
+
+    import pytest
     from yeoman_gateway.knowledge._consolidation_cli import check_paths
     with pytest.raises(ValueError, match='live_paths_require_live'):
         check_paths((Path('/home/dm/.yeoman/data/knowledge/knowledge.db'), Path('/tmp/h.db'), Path('/tmp/p.db')))
@@ -240,7 +246,8 @@ def test_cli_command_refusal():
 
 def test_shadow_writes_do_not_enter_recall(tmp_path, monkeypatch):
     from yeoman_gateway.knowledge.models import RecallQuery, TrustedReadContext
-    from tests.gateway.test_knowledge_source_registration import GROUP, SENDER, OTHER
+
+    from tests.gateway.test_knowledge_source_registration import GROUP, OTHER, SENDER
     runtime, snapshot, queries, source, runner = _runner(tmp_path, monkeypatch)
     service = runtime.knowledge
     try:
@@ -267,6 +274,7 @@ def test_shadow_writes_do_not_enter_recall(tmp_path, monkeypatch):
 def test_gold_on_semantics_flag(monkeypatch, tmp_path):
     from contextlib import contextmanager
     from types import SimpleNamespace
+
     from yeoman_gateway.evaluation import knowledge_gold as gold
     service = SimpleNamespace()
     @contextmanager
@@ -285,6 +293,7 @@ def test_gold_on_semantics_flag(monkeypatch, tmp_path):
 
 def test_retry_halves_batch_and_advances_only_prefix(tmp_path, monkeypatch):
     from dataclasses import replace
+
     from yeoman_gateway.knowledge._consolidation import Unparseable
     runtime, snapshot, queries, source, runner = _runner(tmp_path, monkeypatch)
     try:
@@ -314,8 +323,9 @@ def test_retry_halves_batch_and_advances_only_prefix(tmp_path, monkeypatch):
 
 
 def test_world_query_not_intercepted(tmp_path, monkeypatch):
-    from yeoman_gateway.knowledge.models import RecallQuery, TrustedReadContext, KnowledgeContext
-    from tests.gateway.test_knowledge_source_registration import GROUP, SENDER, OTHER
+    from yeoman_gateway.knowledge.models import KnowledgeContext, RecallQuery, TrustedReadContext
+
+    from tests.gateway.test_knowledge_source_registration import GROUP, OTHER, SENDER
     runtime, snapshot, queries, source, runner = _runner(tmp_path, monkeypatch)
     try:
         with runtime.knowledge.history_scope(queries, source):
@@ -332,7 +342,9 @@ def test_world_query_not_intercepted(tmp_path, monkeypatch):
 
 def test_unknown_audience_kept_for_judge_not_writer(tmp_path, monkeypatch):
     import json
+
     from yeoman_gateway.knowledge.models import RecallQuery, TrustedReadContext
+
     from tests.gateway.test_knowledge_source_registration import GROUP, SENDER
     runtime, snapshot, queries, source, runner = _runner(tmp_path, monkeypatch, unknown=True)
     try:
@@ -367,8 +379,9 @@ def test_unknown_audience_kept_for_judge_not_writer(tmp_path, monkeypatch):
 
 
 def test_offline_dryrun_byteidentical_with_real_directory(tmp_path):
-    from tests.gateway.test_eval_knowledge_gold import copies
     from yeoman_gateway.knowledge._consolidation_cli import run_copy
+
+    from tests.gateway.test_eval_knowledge_gold import copies
     k, p, h, person = copies.__wrapped__(tmp_path)
     before = [path.read_bytes() for path in (k, p, h)]
     result = run_copy(knowledge_db=k, people_db=p, history_db=h, persons=str(person),
@@ -380,11 +393,13 @@ def test_offline_dryrun_byteidentical_with_real_directory(tmp_path):
 def test_copy_pipeline_all_merge_outcomes(tmp_path, monkeypatch):
     import sqlite3
     from types import SimpleNamespace
-    from yeoman_shared.config.schema import ConsolidationConfig
+
     from yeoman_gateway.knowledge import _consolidation_extract
     from yeoman_gateway.knowledge._consolidation_cli import run_copy
-    from tests.gateway.test_eval_knowledge_gold import copies
+    from yeoman_shared.config.schema import ConsolidationConfig
+
     from tests.gateway.convhist.test_hist_queries import message
+    from tests.gateway.test_eval_knowledge_gold import copies
     from tests.gateway.test_knowledge_consolidation import candidate
     k, p, h, person = copies.__wrapped__(tmp_path)
     with sqlite3.connect(h) as db:
@@ -421,7 +436,8 @@ def test_copy_pipeline_all_merge_outcomes(tmp_path, monkeypatch):
 
 def test_self_fact_in_own_dm_only(tmp_path, monkeypatch):
     from yeoman_gateway.knowledge.models import RecallQuery, TrustedReadContext
-    from tests.gateway.test_knowledge_source_registration import GROUP, SENDER, OTHER
+
+    from tests.gateway.test_knowledge_source_registration import GROUP, OTHER, SENDER
     runtime, snapshot, queries, source, runner = _runner(tmp_path, monkeypatch)
     try:
         with runtime.knowledge.history_scope(queries, source):
@@ -444,12 +460,17 @@ def test_self_fact_in_own_dm_only(tmp_path, monkeypatch):
 def test_existing_worker_schedules_without_model_snapshot_lease(tmp_path):
     import asyncio
     import sqlite3
-    from yeoman_shared.config.schema import ConsolidationConfig
+
     from yeoman_gateway.history.reader import HistorySnapshot
-    from yeoman_gateway.knowledge._history_capture import HistoryCaptureProducer, HistoryCaptureWorker
+    from yeoman_gateway.knowledge._history_capture import (
+        HistoryCaptureProducer,
+        HistoryCaptureWorker,
+    )
     from yeoman_gateway.knowledge.api import KnowledgeService
     from yeoman_gateway.knowledge.runtime import RuntimeKnowledgePolicy, RuntimeKnowledgeSources
     from yeoman_gateway.people.resolver import PeopleResolver
+    from yeoman_shared.config.schema import ConsolidationConfig
+
     from tests.gateway.test_eval_knowledge_gold import copies
     k, p, h, person = copies.__wrapped__(tmp_path)
     store = KnowledgeStore(k, create=False)
@@ -483,7 +504,7 @@ def test_existing_worker_schedules_without_model_snapshot_lease(tmp_path):
     extractor = Extract()
     worker = HistoryCaptureWorker(projector=projector, knowledge=service,
         producer=HistoryCaptureProducer(service), extractor=lambda items: ())
-    worker.capture_enabled = False
+    worker.legacy_capture = False
     worker.consolidation_settings = ConsolidationConfig(mode='shadow')
     worker.consolidation_extractor = extractor
     try:
@@ -501,9 +522,10 @@ def test_existing_worker_schedules_without_model_snapshot_lease(tmp_path):
 
 def test_consolidation_only_worker_needs_no_capture_route(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from yeoman_shared.config.schema import Config
+
     from yeoman_gateway.app.bootstrap import build_statement_capture
     from yeoman_gateway.knowledge import _capture_worker, _consolidation_extract
+    from yeoman_shared.config.schema import Config
     config = Config()
     config.knowledge.consolidation.mode = 'shadow'
     config.knowledge.capture_enabled = False
@@ -514,7 +536,7 @@ def test_consolidation_only_worker_needs_no_capture_route(tmp_path, monkeypatch)
     service = SimpleNamespace(_store=object())
     worker = build_statement_capture(config, knowledge=service, processing=None, projector=object())
     assert worker is not None
-    assert worker.capture_enabled is False
+    assert worker.legacy_capture is False
     assert service.consolidation_mode == 'shadow'
 
 
