@@ -249,6 +249,19 @@ def _sent_in_one_burst(previous: "InboundEvent", current: "InboundEvent", window
     return gap_ms <= float(window_ms) + 1000.0
 
 
+def _vision_caption(text: str | None) -> str | None:
+    """The sender's own words sent with an image, without the bridge's placeholders."""
+    lines = [
+        line for line in (text or "").splitlines()
+        if not line.lstrip().startswith(("[image_description]", "[sticker_description]"))
+    ]
+    base = " ".join(" ".join(lines).split())
+    for marker in ("[Image]", "[Sticker]"):
+        if base.startswith(marker):
+            base = base[len(marker):].strip()
+    return base or None
+
+
 def _quoted_image_text(reply_to_text: str | None, description: str) -> str:
     base = (reply_to_text or "").strip()
     if not base or base == "[Image]":
@@ -2886,7 +2899,9 @@ class WhatsAppChannel(BaseChannel):
             return event
 
         try:
-            description = await self._vision_describer.describe(validated_path, profile)
+            description = await self._vision_describer.describe(
+                validated_path, profile, caption=_vision_caption(event.reply_to_text)
+            )
         except Exception as e:
             logger.warning(
                 "WhatsApp quoted-image description failed {}: {}",
@@ -2971,7 +2986,9 @@ class WhatsAppChannel(BaseChannel):
                 return replace(event, media_path=str(validated_path), media_bytes=size_bytes)
 
             try:
-                description = await self._vision_describer.describe(validated_path, profile)
+                description = await self._vision_describer.describe(
+                    validated_path, profile, caption=_vision_caption(event.text)
+                )
             except Exception as e:
                 logger.warning("WhatsApp image description failed {}: {}", e.__class__.__name__, e)
                 return replace(event, media_path=str(validated_path), media_bytes=size_bytes)

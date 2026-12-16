@@ -21,7 +21,7 @@ from loguru import logger
 MemeSource = Literal["template", "photo", "background"]
 
 MAX_PHOTO_CANDIDATES = 3
-MAX_DESCRIPTION_CHARS = 160
+MAX_DESCRIPTION_CHARS = 400
 MAX_PROMPT_CHARS = 300
 
 _DESCRIPTION_MARKERS = ("[Derived description]:", "[image_description]")
