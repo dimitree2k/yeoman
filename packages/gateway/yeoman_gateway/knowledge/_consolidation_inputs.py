@@ -19,6 +19,8 @@ class PersonBatch:
     context: tuple[dict[str, Any], ...]
     watermark: tuple[int, str]
     fingerprints: tuple[tuple[str, str], ...] = ()
+    scan_cursor: tuple[int, str] | None = None
+    scan_done: bool = True
 
 
 def evidence_fingerprint(row: dict[str, Any]) -> str:
@@ -75,16 +77,22 @@ class ConsolidationInputs:
     def first_new(self, person_id: str, *, after: tuple[int, str]) -> PersonBatch:
         return self.select(person_id, after=after, cap=1, include_context=False)
 
-    def select(self, person_id: str, *, after: tuple[int, str] = (0, ''), cap: int = 100, include_context: bool = True) -> PersonBatch:
+    def select(self, person_id: str, *, after: tuple[int, str] = (0, ''), cap: int = 100, include_context: bool = True,
+               scan_limit: int | None = None, scan_after: tuple[int, str] | None = None) -> PersonBatch:
         if not 1 <= cap <= 500:
             raise ValueError('message cap must be 1..500')
+        if scan_limit is not None and not 1 <= scan_limit <= 500:
+            raise ValueError('scan limit must be 1..500')
         person = history_person(int(person_id), self.reader)
         # Indexed identifier/contact candidates plus exact native mentions. Name matching
         # is identity matching only (an exact full field), never semantic classification.
         identifiers = tuple(i.value for i in person.identifiers)
         contacts = tuple(i.value for i in person.contact_intervals)
+        scan_cursor = scan_after or after
+        scan_done = True
         def scan():
-            cursor = after
+            nonlocal scan_done
+            cursor = scan_cursor
             while True:
                 rows = self.queries._rows(
                     "SELECT * FROM messages_current WHERE channel='whatsapp' AND deleted=0"
@@ -93,13 +101,17 @@ class ConsolidationInputs:
                     " AND (sender_identifier IN (SELECT value FROM json_each(?))"
                     " OR sender_contact_id IN (SELECT value FROM json_each(?)) OR mentions_json IS NOT NULL"
                     " OR EXISTS (SELECT 1 FROM json_each(?) WHERE instr(lower(current_text),lower(value))>0))"
-                    " ORDER BY sent_ms,message_id LIMIT 500",
-                    (cursor[0], cursor[0], cursor[1], json.dumps(identifiers), json.dumps(contacts), json.dumps(person.names)),
+                    " ORDER BY sent_ms,message_id LIMIT ?",
+                    (cursor[0], cursor[0], cursor[1], json.dumps(identifiers), json.dumps(contacts), json.dumps(person.names), scan_limit or 500),
                 )
+                # Bound inspected candidate rows, including rejected proofs and
+                # ambiguous mentions, rather than only accepted evidence. SQL is
+                # interrupted separately by the live snapshot deadline.
+                scan_done = len(rows) < (scan_limit or 500)
                 if not rows:
                     return
                 yield from rows
-                if len(rows) < 500:
+                if scan_limit is not None or len(rows) < 500:
                     return
                 cursor = (rows[-1]['sent_ms'], rows[-1]['message_id'])
         rows = scan()
@@ -107,6 +119,7 @@ class ConsolidationInputs:
         fingerprints = []
         context: dict[str, dict[str, Any]] = {}
         for row in rows:
+            scan_cursor = (row['sent_ms'], row['message_id'])
             authored = row['sender_basis'] in ('native_identifier', 'owner_attested') and (
                 any(i.value == row['sender_identifier'] and _active(i, row) for i in person.identifiers)
                 or any(i.value == row['sender_contact_id'] and _active(i, row) for i in person.contact_intervals))
@@ -149,4 +162,4 @@ class ConsolidationInputs:
             if len(evidence) == cap:
                 break
         watermark = (evidence[-1].sent_ms, evidence[-1].message_id) if evidence else after
-        return PersonBatch(str(person_id), tuple(evidence), tuple(context.values()), watermark, tuple(fingerprints))
+        return PersonBatch(str(person_id), tuple(evidence), tuple(context.values()), watermark, tuple(fingerprints), scan_cursor, scan_done)

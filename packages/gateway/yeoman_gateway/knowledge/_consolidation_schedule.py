@@ -2,38 +2,125 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from dataclasses import replace
 from typing import Any
 
 from loguru import logger
 
+from yeoman_gateway.history.queries import HistoryQueries
 from yeoman_gateway.knowledge._consolidation import DAY_MS, Unparseable
-from yeoman_gateway.knowledge._consolidation_inputs import ConsolidationInputs
+from yeoman_gateway.knowledge._consolidation_discovery import (
+    binding_rows,
+    candidates,
+    discovery_page,
+    merge_page,
+    states,
+    watermark_json,
+)
+from yeoman_gateway.knowledge._consolidation_inputs import ConsolidationInputs, PersonBatch
 from yeoman_gateway.knowledge._consolidation_run import ConsolidationReport, PersonConsolidator
 
 
 def eligible(inputs: Any, store: Any, *, limit: int, all_eligible: bool = True) -> tuple[str, ...]:
-    ordered = []
-    for person in inputs.persons():
-        pid = str(person)
-        state = store.query_one('SELECT * FROM knowledge_consolidation_state WHERE person_id=?', (pid,)) if store.has_table('knowledge_consolidation_state') else None
-        after = (state['watermark_sent_ms'], state['watermark_message_id']) if state else (0, '')
-        batch = inputs.first_new(pid, after=after) if hasattr(inputs, 'first_new') else inputs.select(pid, after=after, cap=20)
-        if not batch.evidence:
-            if state is not None and state['digest_statement_id']:
-                ordered.append(((1, state['last_run_ms'], after[1]), pid))
-            continue
-        # First backfill requires 20 verified authored messages; reported evidence does
-        # not confer eligibility. Incremental persons can have fewer new messages.
-        if state is None and all_eligible:
-            count = inputs.verified_count(pid) if hasattr(inputs, 'verified_count') else sum(
-                e.person_id == pid and e.sender_basis in ('native_identifier', 'owner_attested')
-                for e in inputs.select(pid, after=(0, ''), cap=500).evidence)
-            if count < 20:
-                continue
-        ordered.append(((0, batch.evidence[0].sent_ms, batch.evidence[0].message_id), pid))
-    return tuple(pid for _, pid in sorted(ordered)[:limit])
+    state = states(store)
+    bindings = json.dumps(binding_rows(inputs.directory._index(), inputs.directory._evidence(inputs.reader)))
+    watermarks = watermark_json(state)
+    totals, cursor = {}, ''
+    while True:
+        rows, next_cursor = discovery_page(inputs.queries, bindings, watermarks, cursor)
+        merge_page(totals, rows)
+        if next_cursor is None:
+            break
+        cursor = next_cursor
+    live = {str(pid) for pid in inputs.persons()}
+    return candidates(totals, {p: r for p, r in state.items() if p in live},
+                      limit=limit, all_eligible=all_eligible)
+
+
+DISCOVERY_BUDGET_SECONDS = 5.0
+# Two candidate proofs plus reply context target <250 ms at the measured volume.
+# Leave scheduler/SQLite headroom below the one-second hard callback ceiling.
+SNAPSHOT_BUDGET_SECONDS = 0.8
+PREPARE_PAGE_SIZE = 2
+
+
+class SnapshotOverrunError(Exception):
+    """Content-free cooperative deadline, including SQLite VM interruption."""
+
+
+async def short_snapshot(worker: Any, callback: Any, *, deadline: float | None = None):
+    def bounded(snapshot):
+        until = min(deadline if deadline is not None else float('inf'), time.monotonic() + SNAPSHOT_BUDGET_SECONDS)
+        def expired():
+            return time.monotonic() >= until
+        def check():
+            if expired():
+                raise SnapshotOverrunError()
+        connection = snapshot.connection
+        connection.set_progress_handler(expired, 1000)
+        try:
+            check()
+            worker._check(snapshot)
+            store = worker._knowledge._store
+            # Never wait for another Knowledge operation while owning history.
+            if not store._lock.acquire(blocking=False):
+                raise SnapshotOverrunError()
+            try:
+                with store.transaction():
+                    store._conn.set_progress_handler(expired, 1000)
+                    try:
+                        result = callback(snapshot)
+                        check()
+                    finally:
+                        store._conn.set_progress_handler(None, 0)
+                return result
+            finally:
+                store._lock.release()
+        except Exception:
+            # Directory/source adapters may wrap SQLite's interrupted error.
+            if expired():
+                raise SnapshotOverrunError() from None
+            raise
+        finally:
+            connection.set_progress_handler(None, 0)
+    try:
+        return await worker.projector.worker_snapshot(bounded)
+    finally:
+        # Release admission and let projection/readers run between every callback.
+        await asyncio.sleep(0)
+
+
+async def discover_live(worker: Any, *, now_ms: int, limit: int) -> tuple[str, ...]:
+    deadline = time.monotonic() + DISCOVERY_BUDGET_SECONDS
+    def check():
+        if time.monotonic() >= deadline:
+            raise SnapshotOverrunError()
+    service = worker._knowledge
+    state = states(service._store)
+    watermarks = watermark_json(state)
+    def material(snapshot):
+        inputs = ConsolidationInputs(HistoryQueries(snapshot), service.people, now_ms=now_ms)
+        return snapshot.generation, service.people._index(), service.people._evidence(inputs.reader)
+    generation, index, evidence = await short_snapshot(worker, material, deadline=deadline)
+    bindings = json.dumps(await asyncio.to_thread(binding_rows, index, evidence, check))
+    check()
+    totals, cursor = {}, ''
+    while True:
+        check()
+        def page(snapshot):
+            if generation is not None and snapshot.generation != generation:
+                raise SnapshotOverrunError()
+            return snapshot.generation, discovery_page(HistoryQueries(snapshot), bindings, watermarks, cursor)
+        generation, (rows, next_cursor) = await short_snapshot(worker, page, deadline=deadline)
+        merge_page(totals, rows)
+        if next_cursor is None:
+            break
+        cursor = next_cursor
+    check()
+    live = {str(pid) for pid in index.terminal_ids}
+    return candidates(totals, {p: r for p, r in state.items() if p in live}, limit=limit)
 
 
 def add_report(total: ConsolidationReport, report: ConsolidationReport) -> None:
@@ -55,18 +142,18 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
     started = time.monotonic()
     total = ConsolidationReport.for_settings(settings)
 
-    def discover(snapshot):
-        worker._check(snapshot)
-        inputs = ConsolidationInputs(__import__('yeoman_gateway.history.queries', fromlist=['HistoryQueries']).HistoryQueries(snapshot), service.people, now_ms=now_ms)
-        persons = eligible(inputs, store, limit=settings.persons_per_night)
-        with store.transaction():
-            for person in persons:
-                store.execute("INSERT INTO knowledge_jobs VALUES (?,?,?,'person_consolidation','[]','consolidate/1','queued',NULL,0,?,?,?)"
-                    " ON CONFLICT(job_id) DO UPDATE SET state='queued',due_ms=excluded.due_ms,updated_ms=excluded.updated_ms",
-                    ('consolidation-night:' + person, service.workspace_id, person, now_ms, now_ms, now_ms))
-        return persons
+    try:
+        persons = await discover_live(worker, now_ms=now_ms, limit=settings.persons_per_night)
+    except SnapshotOverrunError:
+        store.set_meta('consolidation_last_night', str(day))
+        logger.warning('knowledge_consolidation discovery_overrun budget_seconds={}', DISCOVERY_BUDGET_SECONDS)
+        return
+    with store.transaction():
+        for person in persons:
+            store.execute("INSERT INTO knowledge_jobs VALUES (?,?,?,'person_consolidation','[]','consolidate/1','queued',NULL,0,?,?,?)"
+                " ON CONFLICT(job_id) DO UPDATE SET state='queued',due_ms=excluded.due_ms,updated_ms=excluded.updated_ms",
+                ('consolidation-night:' + person, service.workspace_id, person, now_ms, now_ms, now_ms))
 
-    persons = await worker.projector.worker_snapshot(discover)
     for person in persons:
         if worker._cancel.is_set():
             break
@@ -74,13 +161,42 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
             break
         if settings.runtime_budget_seconds is not None and time.monotonic() - started >= settings.runtime_budget_seconds:
             break
+        scan_after = None
+        prepared: list[PersonBatch] = []
+        prepare_generation = None
+        prepared_after = None
         def prepare(snapshot):
-            worker._check(snapshot)
+            nonlocal prepared_after
+            if prepare_generation is not None and snapshot.generation != prepare_generation:
+                raise SnapshotOverrunError()
             with worker.producer.scope(snapshot) as (queries, sources):
                 runner = PersonConsolidator(service, inputs=ConsolidationInputs(queries, service.people, now_ms=now_ms),
                     sources=sources, extractor=None, settings=settings, now_ms=now_ms)
-                return runner.inputs.select(person, after=runner.watermark(person), cap=settings.messages_per_run), runner.active(person)
-        batch, active = await worker.projector.worker_snapshot(prepare)
+                after = runner.watermark(person)
+                if prepared_after is not None and after != prepared_after:
+                    raise SnapshotOverrunError()
+                prepared_after = after
+                remaining = settings.messages_per_run - sum(len(p.evidence) for p in prepared)
+                return (snapshot.generation, runner.inputs.select(person, after=after, cap=remaining,
+                    scan_limit=PREPARE_PAGE_SIZE, scan_after=scan_after), runner.active(person))
+        try:
+            while True:
+                prepare_generation, part, active = await short_snapshot(worker, prepare)
+                prepared.append(part)
+                scan_after = part.scan_cursor
+                if part.scan_done or sum(len(p.evidence) for p in prepared) >= settings.messages_per_run:
+                    break
+                if worker._cancel.is_set():
+                    return
+                if settings.runtime_budget_seconds is not None and time.monotonic() - started >= settings.runtime_budget_seconds:
+                    raise SnapshotOverrunError()
+            batch = PersonBatch(person, tuple(e for p in prepared for e in p.evidence),
+                tuple({r['message_id']: r for p in prepared for r in p.context}.values()),
+                next((p.watermark for p in reversed(prepared) if p.evidence), part.watermark),
+                tuple(f for p in prepared for f in p.fingerprints))
+        except SnapshotOverrunError:
+            logger.warning('knowledge_consolidation snapshot_overrun phase=prepare')
+            continue
         if not batch.evidence:
             def recompute(snapshot):
                 worker._check(snapshot)
@@ -91,7 +207,10 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
                         runner.rebuild(person)
                         store.execute('UPDATE knowledge_consolidation_state SET last_run_ms=? WHERE person_id=?', (now_ms, person))
                         store.execute("UPDATE knowledge_jobs SET state='done',updated_ms=? WHERE job_id=?", (now_ms, 'consolidation-night:' + person))
-            await worker.projector.worker_snapshot(recompute)
+            try:
+                await short_snapshot(worker, recompute)
+            except SnapshotOverrunError:
+                logger.warning('knowledge_consolidation snapshot_overrun phase=recompute')
             continue
         # No model call retains a history snapshot or Knowledge transaction.
         responses = []
@@ -120,12 +239,16 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
                 return result
         def publish(snapshot):
             worker._check(snapshot)
+            if snapshot.generation != prepare_generation:
+                raise SnapshotOverrunError()
             with worker.producer.scope(snapshot) as (queries, sources):
                 inputs = ConsolidationInputs(queries, service.people, now_ms=now_ms)
                 original_select = inputs.select
                 # The selected evidence is revalidated by run() against this fresh lease.
                 inputs.select = lambda pid, **kw: batch if pid == person else original_select(pid, **kw)
                 runner = PersonConsolidator(service, inputs=inputs, sources=sources, extractor=Replay(), settings=settings, now_ms=now_ms)
+                if runner.watermark(person) != prepared_after:
+                    raise SnapshotOverrunError()
                 report = runner.run(person)
                 with store.transaction():
                     store.execute("UPDATE knowledge_jobs SET state=?,attempts=attempts+1,updated_ms=?,reason=? WHERE job_id=?",
@@ -134,7 +257,11 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
                 if report.failures and attempts >= 3:
                     logger.warning('knowledge_consolidation alert=job_failed_three_times')
                 return report
-        report = await worker.projector.worker_snapshot(publish)
+        try:
+            report = await short_snapshot(worker, publish)
+        except SnapshotOverrunError:
+            logger.warning('knowledge_consolidation snapshot_overrun phase=publish')
+            continue
         report.tokens = worker.consolidation_extractor.tokens - previous_tokens
         add_report(total, report)
     if not worker._cancel.is_set():
