@@ -355,6 +355,7 @@ class KnowledgeService:
             raise HistoryPaused("retired_knowledge_requires_history_schema")
         self._store = store
         self.people = people
+        self.consolidation_mode: str = "off"
         self._embedder: Any | None = None
         # One wrapper so administrative sources registered later are visible to the
         # statement engine through the very same object.
@@ -745,6 +746,12 @@ class KnowledgeService:
         ``lexical_only`` forbids embedding calls, including during delayed approval.
         """
         checked = self._read_context(context)
+        self._retrieval.consolidation_mode = getattr(self, "consolidation_mode", "off")
+        if getattr(self, "consolidation_mode", "off") == "on" and view == "current":
+            from yeoman_gateway.knowledge._consolidation_recall import recall_digest
+            digest = recall_digest(self, query, checked, max_chars=max_chars)
+            if digest is not None:
+                return digest
         if not lexical_only and self._embedder is not None and query.text.strip() and view == "current":
             return self._retrieval.recall_hybrid(
                 query, context=checked, embedder=self._embedder, max_chars=max_chars,
@@ -824,6 +831,10 @@ class KnowledgeService:
         group_wide: bool = False,
     ) -> KnowledgeContext:
         checked = self._read_context(context)
+        from yeoman_gateway.knowledge._consolidation_recall import revalidate_digest
+        digest = revalidate_digest(self, result, checked, max_chars=max_chars)
+        if digest is not None:
+            return digest
         return self._retrieval.revalidate(
             result, context=checked, max_chars=max_chars, group_wide=group_wide
         )

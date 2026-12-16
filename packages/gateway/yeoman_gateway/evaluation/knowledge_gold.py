@@ -254,6 +254,7 @@ def recall_items(
     knowledge_db: Path,
     people_db: Path,
     history_db: Path,
+    consolidation_recall: Literal["off", "on"] = "off",
 ) -> list[KnowledgeContext]:
     from yeoman_gateway.people.resolver import resolve_people_in_text
 
@@ -262,6 +263,7 @@ def recall_items(
     with readonly_knowledge(
         knowledge_db=knowledge_db, people_db=people_db, history_db=history_db
     ) as (service, queries):
+        service.consolidation_mode = consolidation_recall
         with readonly_db(people_db) as people:
             for item in gold.items:
                 for pid in item.person_ids:

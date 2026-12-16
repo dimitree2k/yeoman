@@ -854,3 +854,30 @@ def world_facts_revoke(fact_id: str) -> None:
             store.execute("UPDATE knowledge_world_facts SET status='revoked',updated_ms=? WHERE fact_id=?", (millis(), fact_id))
     finally:
         store.close()
+
+consolidate_app = typer.Typer(help="Consolidate person knowledge on explicit database copies")
+knowledge_app.add_typer(consolidate_app, name="consolidate")
+
+
+@consolidate_app.command("run")
+def knowledge_consolidate_run(
+    knowledge_db: Path = typer.Option(..., "--knowledge-db"),
+    history_db: Path = typer.Option(..., "--history-db"),
+    people_db: Path = typer.Option(..., "--people-db"),
+    persons: str | None = typer.Option(None, "--persons"),
+    all_eligible: bool = typer.Option(False, "--all-eligible"),
+    max_persons: int | None = typer.Option(None, "--max-persons"),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+    live: bool = typer.Option(False, "--live"),
+) -> None:
+    """Resumable copy consolidation; real runtime paths require explicit --live."""
+    from yeoman_gateway.knowledge._consolidation_cli import run_copy
+    try:
+        report = run_copy(knowledge_db=knowledge_db, history_db=history_db, people_db=people_db,
+            persons=persons, all_eligible=all_eligible, max_persons=max_persons, dry_run=dry_run, live=live)
+    except Exception:
+        _line('knowledge_consolidation error=invalid_input_or_unavailable')
+        raise typer.Exit(2) from None
+    _line(report.line())
+    if report.failures:
+        raise typer.Exit(2)

@@ -421,6 +421,26 @@ class MemorySharedConfig(BaseModel):
         return self
 
 
+class ConsolidationConfig(BaseModel):
+    """P1 writes are opt-in. Token/runtime budgets are off until configured (D6).
+
+    Route knowledge.consolidate falls back to memory.capture.extract when absent.
+    Half-life categories come exclusively from structured extractor output.
+    """
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["off", "shadow", "on"] = "off"
+    messages_per_run: int = Field(default=100, ge=1, le=500)
+    persons_per_night: int = Field(default=20, ge=1, le=1000)
+    token_budget: int | None = Field(default=None, ge=1)
+    runtime_budget_seconds: float | None = Field(default=None, gt=0)
+    route: str = "knowledge.consolidate"
+    consolidation_weights_version: Literal["consolidation/1"] = "consolidation/1"
+    default_half_life_days: float = Field(default=180, gt=0)
+    holdings_half_life_days: float = Field(default=60, gt=0)
+    plans_half_life_days: float = Field(default=60, gt=0)
+    stable_personal_half_life_days: float = Field(default=1095, gt=0)
+
+
 class KnowledgeConfig(BaseModel):
     """Consolidated person-knowledge store (people, statements, provenance).
 
@@ -451,6 +471,7 @@ class KnowledgeConfig(BaseModel):
     verified_findings_min_confidence: float = Field(default=0.7, alias="verifiedFindingsMinConfidence", ge=0, le=1)
     verified_findings_queue_size: int = Field(default=16, alias="verifiedFindingsQueueSize", ge=1, le=64)
     verified_findings_deadline_seconds: float = Field(default=45, alias="verifiedFindingsDeadlineSeconds", gt=0, le=120)
+    consolidation: ConsolidationConfig = Field(default_factory=ConsolidationConfig)
     capture_enabled: bool = False
     capture_idle_seconds: int = 60
     capture_max_delay_seconds: int = 300

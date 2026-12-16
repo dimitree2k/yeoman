@@ -288,6 +288,10 @@ class StatementEngine:
         explicit: frozenset[str] = frozenset()
         for source in sources:
             resolution = self._authority.evidence_audience(source, basis=context.capture_basis)
+            if resolution is not None and resolution.status == "unknown" and context.capture_basis == "consolidate/1":
+                # Stored only for the consolidation judge; all writer readers continue
+                # to require known source audiences, including for self-DM facts.
+                return frozenset(), VISIBILITY_AUTHOR_ONLY, "author_only", None, frozenset()
             if resolution is None or resolution.status == "unknown":
                 raise KnowledgeError(
                     "denied_unknown_basis",
@@ -310,6 +314,8 @@ class StatementEngine:
         effective = frozenset(audiences[0])
         for members in audiences[1:]:
             effective &= members
+        if not effective and context.capture_basis == "consolidate/1":
+            return frozenset(), VISIBILITY_AUTHOR_ONLY, "author_only", snapshot_id, frozenset()
         if not effective:
             raise KnowledgeError(
                 "denied_unknown_basis",
