@@ -44,13 +44,43 @@ DISCOVERY_BUDGET_SECONDS = 5.0
 # Leave scheduler/SQLite headroom below the one-second hard callback ceiling.
 SNAPSHOT_BUDGET_SECONDS = 0.8
 PREPARE_PAGE_SIZE = 2
+# A busy Knowledge lock is waited for outside the History lease, then retried.
+KNOWLEDGE_BUSY_RETRIES = 3
+KNOWLEDGE_BUSY_WAIT_SECONDS = 5.0
 
 
 class SnapshotOverrunError(Exception):
     """Content-free cooperative deadline, including SQLite VM interruption."""
 
+    def __init__(self, reason: str = 'deadline') -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _wait_until_free(lock: Any, timeout: float) -> None:
+    if lock.acquire(timeout=timeout):
+        lock.release()
+
 
 async def short_snapshot(worker: Any, callback: Any, *, deadline: float | None = None):
+    lock = worker._knowledge._store._lock
+    for attempt in range(KNOWLEDGE_BUSY_RETRIES + 1):
+        try:
+            return await _short_snapshot_once(worker, callback, deadline=deadline)
+        except SnapshotOverrunError as exc:
+            if exc.reason != 'knowledge_busy' or attempt == KNOWLEDGE_BUSY_RETRIES:
+                raise
+            wait = KNOWLEDGE_BUSY_WAIT_SECONDS
+            if deadline is not None:
+                wait = min(wait, deadline - time.monotonic())
+            if wait <= 0:
+                raise
+            # The callback never ran; wait without holding History, then retry.
+            await asyncio.to_thread(_wait_until_free, lock, wait)
+    raise AssertionError('unreachable')
+
+
+async def _short_snapshot_once(worker: Any, callback: Any, *, deadline: float | None = None):
     def bounded(snapshot):
         until = min(deadline if deadline is not None else float('inf'), time.monotonic() + SNAPSHOT_BUDGET_SECONDS)
         def expired():
@@ -66,7 +96,7 @@ async def short_snapshot(worker: Any, callback: Any, *, deadline: float | None =
             store = worker._knowledge._store
             # Never wait for another Knowledge operation while owning history.
             if not store._lock.acquire(blocking=False):
-                raise SnapshotOverrunError()
+                raise SnapshotOverrunError('knowledge_busy')
             try:
                 with store.transaction():
                     store._conn.set_progress_handler(expired, 1000)
@@ -111,7 +141,7 @@ async def discover_live(worker: Any, *, now_ms: int, limit: int) -> tuple[str, .
         check()
         def page(snapshot):
             if generation is not None and snapshot.generation != generation:
-                raise SnapshotOverrunError()
+                raise SnapshotOverrunError('generation_changed')
             return snapshot.generation, discovery_page(HistoryQueries(snapshot), bindings, watermarks, cursor)
         generation, (rows, next_cursor) = await short_snapshot(worker, page, deadline=deadline)
         merge_page(totals, rows)
@@ -144,9 +174,10 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
 
     try:
         persons = await discover_live(worker, now_ms=now_ms, limit=settings.persons_per_night)
-    except SnapshotOverrunError:
+    except SnapshotOverrunError as exc:
         store.set_meta('consolidation_last_night', str(day))
-        logger.warning('knowledge_consolidation discovery_overrun budget_seconds={}', DISCOVERY_BUDGET_SECONDS)
+        logger.warning('knowledge_consolidation discovery_overrun budget_seconds={} reason={}',
+                       DISCOVERY_BUDGET_SECONDS, exc.reason)
         return
     with store.transaction():
         for person in persons:
@@ -168,13 +199,13 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
         def prepare(snapshot):
             nonlocal prepared_after
             if prepare_generation is not None and snapshot.generation != prepare_generation:
-                raise SnapshotOverrunError()
+                raise SnapshotOverrunError('generation_changed')
             with worker.producer.scope(snapshot) as (queries, sources):
                 runner = PersonConsolidator(service, inputs=ConsolidationInputs(queries, service.people, now_ms=now_ms),
                     sources=sources, extractor=None, settings=settings, now_ms=now_ms)
                 after = runner.watermark(person)
                 if prepared_after is not None and after != prepared_after:
-                    raise SnapshotOverrunError()
+                    raise SnapshotOverrunError('watermark_changed')
                 prepared_after = after
                 remaining = settings.messages_per_run - sum(len(p.evidence) for p in prepared)
                 return (snapshot.generation, runner.inputs.select(person, after=after, cap=remaining,
@@ -189,13 +220,13 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
                 if worker._cancel.is_set():
                     return
                 if settings.runtime_budget_seconds is not None and time.monotonic() - started >= settings.runtime_budget_seconds:
-                    raise SnapshotOverrunError()
+                    raise SnapshotOverrunError('runtime_budget')
             batch = PersonBatch(person, tuple(e for p in prepared for e in p.evidence),
                 tuple({r['message_id']: r for p in prepared for r in p.context}.values()),
                 next((p.watermark for p in reversed(prepared) if p.evidence), part.watermark),
                 tuple(f for p in prepared for f in p.fingerprints))
-        except SnapshotOverrunError:
-            logger.warning('knowledge_consolidation snapshot_overrun phase=prepare')
+        except SnapshotOverrunError as exc:
+            logger.warning('knowledge_consolidation snapshot_overrun phase=prepare reason={}', exc.reason)
             continue
         if not batch.evidence:
             def recompute(snapshot):
@@ -209,8 +240,8 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
                         store.execute("UPDATE knowledge_jobs SET state='done',updated_ms=? WHERE job_id=?", (now_ms, 'consolidation-night:' + person))
             try:
                 await short_snapshot(worker, recompute)
-            except SnapshotOverrunError:
-                logger.warning('knowledge_consolidation snapshot_overrun phase=recompute')
+            except SnapshotOverrunError as exc:
+                logger.warning('knowledge_consolidation snapshot_overrun phase=recompute reason={}', exc.reason)
             continue
         # No model call retains a history snapshot or Knowledge transaction.
         responses = []
@@ -240,7 +271,7 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
         def publish(snapshot):
             worker._check(snapshot)
             if snapshot.generation != prepare_generation:
-                raise SnapshotOverrunError()
+                raise SnapshotOverrunError('generation_changed')
             with worker.producer.scope(snapshot) as (queries, sources):
                 inputs = ConsolidationInputs(queries, service.people, now_ms=now_ms)
                 original_select = inputs.select
@@ -248,7 +279,7 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
                 inputs.select = lambda pid, **kw: batch if pid == person else original_select(pid, **kw)
                 runner = PersonConsolidator(service, inputs=inputs, sources=sources, extractor=Replay(), settings=settings, now_ms=now_ms)
                 if runner.watermark(person) != prepared_after:
-                    raise SnapshotOverrunError()
+                    raise SnapshotOverrunError('watermark_changed')
                 report = runner.run(person)
                 with store.transaction():
                     store.execute("UPDATE knowledge_jobs SET state=?,attempts=attempts+1,updated_ms=?,reason=? WHERE job_id=?",
@@ -259,8 +290,8 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
                 return report
         try:
             report = await short_snapshot(worker, publish)
-        except SnapshotOverrunError:
-            logger.warning('knowledge_consolidation snapshot_overrun phase=publish')
+        except SnapshotOverrunError as exc:
+            logger.warning('knowledge_consolidation snapshot_overrun phase=publish reason={}', exc.reason)
             continue
         report.tokens = worker.consolidation_extractor.tokens - previous_tokens
         add_report(total, report)
