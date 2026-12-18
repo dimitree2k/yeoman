@@ -738,3 +738,53 @@ async def test_quoted_message_inside_the_view_is_referenced_by_id(tmp_path: Path
     view = _JudgeContext.from_mapping(context).render()
     assert 'id="r" from=anna (quote-reply to id="q" from=ben): me' in view
     assert "quoted earlier message" not in view
+
+
+@pytest.mark.asyncio
+async def test_captioned_media_is_shared_by_writer_judge_and_knowledge(tmp_path: Path) -> None:
+    from yeoman_gateway.adapters.responder_llm import _render_participation_transcript
+    from yeoman_gateway.processing.participation import _JudgeContext
+    from yeoman_gateway.processing.participation_context import _knowledge_query
+
+    builder = await _builder(tmp_path)
+    builder._history_projector.add_message(
+        chat_id=CHAT, message_id="caption", text="Products can launch like this:",
+        timestamp=NOW.timestamp() - 14, sender_id="10001@s.whatsapp.net",
+        media={"kind": "image", "description": {"text": "A tweet screenshot about a model release"}},
+    )
+    context = await _build_context(builder, _opportunity("caption"))
+    context["target_message_id"] = "caption"
+    expected = "Products can launch like this: [[Derived description]: A tweet screenshot about a model release]"
+    assert expected in _render_participation_transcript(context)
+    assert expected in _JudgeContext.from_mapping(context).rendered
+    assert expected in _knowledge_query(context, ("caption",))
+
+
+@pytest.mark.asyncio
+async def test_current_own_messages_are_evidence_once_in_time_order(tmp_path: Path) -> None:
+    from yeoman_gateway.adapters.responder_llm import _render_participation_transcript
+    from yeoman_gateway.processing.participation import _JudgeContext
+
+    class Anchors:
+        async def delivered_anchors(self, *args, **kwargs):
+            return [{"provider_message_id": "own", "message": "My direct reply",
+                     "delivery_state": "delivered", "delivered_at_ms": NOW_MS - 60_000}]
+
+    builder = await _builder(tmp_path, anchors=Anchors())
+    # Participant admission is for incoming sources, not Arvid's archived statements.
+    builder._source_authorizer = lambda row: row.get("direction") != "out"
+    archive = builder._history_projector
+    _record(archive, message_id="before", text="Opening question", minutes_ago=2)
+    archive.add_message(chat_id=CHAT, message_id="own", text="My direct reply",
+                        timestamp=NOW.timestamp() - 60, direction="out", sender_id="yeoman")
+    archive.add_message(chat_id=CHAT, message_id="own2", text="Another direct reply",
+                        timestamp=NOW.timestamp() - 40, direction="out", sender_id="yeoman")
+    _record(archive, message_id="after", text="New caption", minutes_ago=0)
+    context = await _build_context(builder, _opportunity("after"), bounds=ParticipationContextBounds(context_mode="conversation"))
+    context["target_message_id"] = "after"
+    for rendered in (_render_participation_transcript(context), _JudgeContext.from_mapping(context).rendered):
+        assert rendered.count("My direct reply") == 1
+        assert rendered.count("Another direct reply") == 1
+        assert "Arvid: My direct reply" in rendered
+        assert "Arvid: Another direct reply" in rendered
+        assert rendered.index("Opening question") < rendered.index("My direct reply") < rendered.index("Another direct reply") < rendered.index("New caption")

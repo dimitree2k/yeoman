@@ -67,6 +67,11 @@ from yeoman_gateway.media.tts import (
     write_tts_audio_file,
 )
 from yeoman_gateway.policy.identity import normalize_sender_list
+from yeoman_gateway.processing.participation import (
+    EARLIER_CONTEXT_SEPARATOR,
+    PARTICIPATION_TRANSCRIPT_MAX_CHARS,
+    render_participation_body,
+)
 from yeoman_gateway.processing.tool_context import (
     ASYNC_HANDOFF_SIGNAL,
     set_turn_signals,
@@ -672,7 +677,9 @@ def build_participation_draft_prompt(context: dict[str, object], purpose: str) -
     )
 
 
-def _render_participation_transcript(context: dict[str, object], *, limit: int = 4000) -> str:
+def _render_participation_transcript(
+    context: dict[str, object], *, limit: int = PARTICIPATION_TRANSCRIPT_MAX_CHARS
+) -> str:
     """Allocate the Writer's data budget by complete evidence entry."""
     from yeoman_gateway.processing.participation_context import (
         render_knowledge_block,
@@ -684,6 +691,13 @@ def _render_participation_transcript(context: dict[str, object], *, limit: int =
     target_id = str(context.get("target_message_id") or "").strip()
     target_line = ""
     quoted_line = ""
+    raw_earlier = context.get("earlier_message_ids")
+    earlier_ids = set(raw_earlier) if isinstance(raw_earlier, (list, tuple)) else set()
+    entry_order: dict[str, tuple[float, int]] = {}
+    from yeoman_gateway.processing.participation_context import _row_timestamp_ms
+
+    raw_opportunity_ms = context.get("opportunity_time_ms")
+    opportunity_ms = int(raw_opportunity_ms) if isinstance(raw_opportunity_ms, (int, float)) else 0
     context_lines: list[tuple[str, str]] = []
     raw_quoted = context.get("quoted_messages")
     quoted = {
@@ -696,11 +710,16 @@ def _render_participation_transcript(context: dict[str, object], *, limit: int =
         for item in messages:
             if not isinstance(item, dict):
                 continue
-            sender = str(item.get("sender") or "?")
-            body = str(item.get("text") or item.get("media_summary") or "").strip()
+            sender = "Arvid" if item.get("from_arvid") else str(item.get("sender") or "?")
+            body = render_participation_body(item)
             if not body:
                 continue
             message_id = str(item.get("event_id") or item.get("message_id") or "")
+            timestamp_ms = _row_timestamp_ms(item)
+            entry_order[message_id] = (timestamp_ms or 0, len(entry_order))
+            if message_id in earlier_ids and timestamp_ms is not None:
+                age = max(0, (opportunity_ms - timestamp_ms) // 60_000)
+                sender += f" ({age} min earlier)"
             if not target_line and message_id == target_id:
                 target = quoted.get(str(item.get("reply_to_message_id") or "").strip())
                 if target is None:
@@ -728,6 +747,9 @@ def _render_participation_transcript(context: dict[str, object], *, limit: int =
             text = str(anchor.get("message") or "").strip()
             if text:
                 anchor_id = str(anchor.get("provider_message_id") or anchor.get("effect_id") or "")
+                if anchor_id in entry_order:
+                    continue
+                entry_order[anchor_id] = (float(anchor.get("delivered_at_ms") or 0), len(entry_order))
                 line = f"Arvid (already delivered): {text}"
                 if not target_line and target_id and target_id == anchor_id:
                     target_line = f"[CURRENT] {line}"
@@ -744,6 +766,7 @@ def _render_participation_transcript(context: dict[str, object], *, limit: int =
     stance_block = str(context.get("reception_stance_text") or "").strip()
     verified = str(context.get("verified_evidence") or "").strip()
     fixed = [
+        *([EARLIER_CONTEXT_SEPARATOR] if earlier_ids else []),
         *([verified] if verified else []),
         target_line,
         *([quoted_line] if quoted_line else []),
@@ -797,9 +820,20 @@ def _render_participation_transcript(context: dict[str, object], *, limit: int =
     context["knowledge_rendered_to_writer"] = bool(knowledge_block)
     context["group_notes_rendered_to_writer"] = bool(notes_block) and notes_block in fixed
     context["reception_stance_rendered_to_writer"] = bool(stance_block) and stance_block in fixed
-    return rendered
-
-
+    if not earlier_ids and not any(order[0] for order in entry_order.values()):
+        return rendered
+    # Allocate required evidence first, then present retained chat lines in time order.
+    retained = [(target_id, target_line)] + [
+        (entry_id, line) for entry_id, line in context_lines if entry_id not in dropped
+    ]
+    retained.sort(key=lambda entry: entry_order.get(entry[0], (0, 0)))
+    earlier_lines = [line for entry_id, line in retained if entry_id in earlier_ids]
+    current_lines = [line for entry_id, line in retained if entry_id not in earlier_ids]
+    metadata = [line for line in fixed if line not in (target_line, EARLIER_CONTEXT_SEPARATOR)]
+    return "\n".join([
+        *metadata, *earlier_lines,
+        *([EARLIER_CONTEXT_SEPARATOR] if earlier_lines else []), *current_lines,
+    ])
 
 
 class LLMResponder(ResponderPort):

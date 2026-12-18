@@ -310,6 +310,7 @@ def _runtime(
             if comment_limit > 0
             else (),
             "payload_hash": "hash-1",
+            "comment_settle_seconds": 0,
             **(snapshot_overrides or {}),
         }
 
@@ -2883,14 +2884,14 @@ def test_writer_transcript_keeps_selected_target_when_context_exceeds_limit() ->
             "target_message_id": "selected",
             "current_source_ids": ["selected"],
             "messages": [
-                {"event_id": "old", "sender": "Anna", "text": "x" * 5000},
+                {"event_id": "old", "sender": "Anna", "text": "x" * 13000},
                 {"event_id": "selected", "sender": "Ben", "text": "current question"},
             ],
         }
     )
 
     assert transcript.startswith("[CURRENT] Ben: current question")
-    assert len(transcript) <= 4000
+    assert len(transcript) <= 12000
 
 
 @pytest.mark.asyncio
@@ -3198,7 +3199,7 @@ async def test_writer_budget_keeps_required_target_and_complete_shared_knowledge
         "target_message_id": "current",
         "messages": [
             {"event_id": "current", "sender": "Ben", "text": target},
-            {"event_id": "optional", "sender": "Anna", "text": "optional context " * 600},
+            {"event_id": "optional", "sender": "Anna", "text": "optional context " * 1000},
         ],
         "selected_knowledge_text": "The venue is Riverside.",
         "_knowledge_selection": selection,
@@ -3232,8 +3233,8 @@ async def test_writer_budget_keeps_required_target_and_complete_shared_knowledge
     assert "object at 0x" not in prompt
     from yeoman_gateway.adapters.responder_llm import _render_participation_transcript
 
-    assert len(_render_participation_transcript(context)) <= 4000
-    assert "optional context " * 600 not in prompt
+    assert len(_render_participation_transcript(context)) <= 12000
+    assert "optional context " * 1000 not in prompt
 
 
 async def _record_prior_reaction(log: SpeakupLog, *, revision: int) -> None:
@@ -3291,3 +3292,132 @@ def test_reaction_spacing_is_a_policy_field_that_inherits() -> None:
     chat = engine_policy.channels[CHANNEL].chats[CHAT]
     assert chat.participation is not None
     assert chat.participation.min_messages_between_reactions == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seconds,intent,expected_sleeps", [(20, "initiate", [20, 20]), (0, "initiate", []), (20, "direct", [])])
+async def test_comment_settle_runs_freshness_after_late_arrival(tmp_path, seconds, intent, expected_sleeps):
+    now = [NOW_MS]
+    revision = [3]
+    sleeps = []
+    decision = replace(COMMENT, intent=intent)
+    runtime, judge, _context, log = _runtime(
+        tmp_path, decision=decision,
+        snapshot_overrides={"comment_settle_seconds": seconds, "max_reevaluations": 1,
+                            "direct_addressed": intent == "direct"},
+    )
+    original_snapshot = runtime._snapshot_provider
+
+    def snapshot(*args, **kwargs):
+        return {**original_snapshot(*args, **kwargs), "context_revision": revision[0]}
+
+    async def sleep(delay):
+        sleeps.append(delay)
+        # The hold is per-chat, never a global capacity reservation.
+        pending = await log.pending_delivery_reservations()
+        assert all(row["chat_id"] == CHAT for row in pending)
+        now[0] += int(delay * 1000)
+        revision[0] = 4  # companion arrived after the draft, before final freshness
+
+    runtime._snapshot_provider = snapshot
+    runtime._clock_ms = lambda: now[0]
+    runtime._sleep = sleep
+    result = await runtime.evaluate_participation(_opportunity())
+    assert result["status"] == "submitted"
+    assert sleeps == expected_sleeps
+    assert judge.calls == (2 if expected_sleeps else 1)
+    log.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("oversleep", [False, True])
+async def test_comment_settle_respects_original_deadline(tmp_path, oversleep):
+    now = [NOW_MS + (110_000 if not oversleep else 0)]
+    runtime, _judge, context, log = _runtime(
+        tmp_path, decision=COMMENT,
+        snapshot_overrides={"comment_settle_seconds": 20, "opportunity_ttl_seconds": 120},
+    )
+    original_build = context.build
+
+    async def build(*args, **kwargs):
+        value = await original_build(*args, **kwargs)
+        value["messages"][0]["timestamp"] = now[0]
+        return value
+
+    sleeps = []
+
+    async def sleep(delay):
+        sleeps.append(delay)
+        now[0] += 121_000
+
+    context.build = build
+    runtime._clock_ms = lambda: now[0]
+    runtime._sleep = sleep
+    result = await runtime.evaluate_participation(_opportunity())
+    assert result == {"status": "comment_skipped", "reason": "deadline_expired"}
+    assert sleeps == ([20] if oversleep else [])
+    assert await log.pending_delivery_reservations() == []
+    log.close()
+
+
+@pytest.mark.asyncio
+async def test_settle_rejudge_and_submission_keep_the_fresh_history_scope(tmp_path):
+    from yeoman_gateway.adapters.reply_archive_history import HistoryReplyArchiveAdapter
+    from yeoman_gateway.history.context import current_history_snapshot
+    from yeoman_gateway.history.queries import HistoryQueries
+
+    history = ProjectedHistory(tmp_path / "settle-history")
+    history.add_message(chat_id=CHAT, message_id="m1", text="Captioned image",
+                        timestamp=NOW_MS, sender_id="10001@s.whatsapp.net")
+    now = [NOW_MS]
+    revision = [3]
+    sleeps = []
+    runtime, judge, builder, log = _runtime(
+        tmp_path, decision=COMMENT,
+        snapshot_overrides={"comment_settle_seconds": 20, "max_reevaluations": 1},
+    )
+    runtime._history_projector = history
+    runtime._clock_ms = lambda: now[0]
+    original_snapshot = runtime._snapshot_provider
+    original_build = builder.build
+
+    def row(source_id):
+        return HistoryReplyArchiveAdapter(HistoryQueries(current_history_snapshot())).row(CHANNEL, CHAT, source_id)
+
+    def snapshot(*args, **kwargs):
+        return {**original_snapshot(*args, **kwargs), "context_revision": revision[0],
+                "current_source_ids": ("m1", "m2") if revision[0] == 4 else ("m1",)}
+
+    async def build(opportunity, **kwargs):
+        context = await original_build(opportunity, **kwargs)
+        context["messages"] = [
+            {**row(source_id), "event_id": source_id} for source_id in opportunity.source_event_ids
+        ]
+        return context
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += int(seconds * 1000)
+        if len(sleeps) == 1:
+            history.add_message(chat_id=CHAT, message_id="m2", text="(Mistral)",
+                                timestamp=NOW_MS + 14_000, sender_id="10001@s.whatsapp.net")
+            revision[0] = 4
+
+    def principals(channel, chat_id, source_ids):
+        # Final admission must resolve the late source in the new lease too.
+        assert all(row(source_id) is not None for source_id in source_ids)
+        return tuple((source_id, "10001@s.whatsapp.net") for source_id in source_ids)
+
+    runtime._snapshot_provider = snapshot
+    builder.build = build
+    runtime._sleep = sleep
+    runtime._source_principals = principals
+    try:
+        result = await runtime.evaluate_participation(_opportunity())
+        assert result["status"] == "submitted"
+        assert judge.calls == 2
+        # Each settle is a quiet period after the later of the newest message and now.
+        assert sleeps == [20, 20]
+    finally:
+        history.close()
+        log.close()

@@ -59,7 +59,7 @@ def test_processing_participation_defaults_are_disabled_and_shadow() -> None:
     assert cfg.context_max_messages == 40
     assert cfg.context_mode == "window"
     assert ProcessingParticipationConfig(contextMode="conversation").context_mode == "conversation"
-    assert cfg.conversation_min_messages == 8
+    assert cfg.conversation_min_messages == 20
     assert ProcessingParticipationConfig(conversationMinMessages=0).conversation_min_messages == 0
     assert cfg.max_pending_chats == 64
     assert cfg.max_reevaluations == 1
@@ -70,6 +70,8 @@ def test_processing_participation_defaults_are_disabled_and_shadow() -> None:
     assert cfg.judge_max_output_tokens == 256
     assert cfg.max_concurrent_decisions == 2
     assert cfg.opportunity_ttl_seconds == 120
+    assert cfg.comment_settle_seconds == 20
+    assert ProcessingParticipationConfig(commentSettleSeconds=0).comment_settle_seconds == 0
 
 
 @pytest.mark.parametrize(
@@ -87,6 +89,8 @@ def test_processing_participation_defaults_are_disabled_and_shadow() -> None:
         {"maxConcurrentDecisions": 0},
         {"maxConcurrentDecisions": 9},
         {"maxReevaluations": 3},
+        {"commentSettleSeconds": -1},
+        {"commentSettleSeconds": 121},
         {"opportunityTtlSeconds": 9},
         {"judgeTimeoutSeconds": 0},
         {"judgeTimeoutSeconds": 61},
@@ -277,7 +281,7 @@ def test_snapshot_carries_the_context_mode() -> None:
         processing=_processing(enabled=True, judgeRoute="r", contextMode="conversation"),
     )
     assert snapshot.context_mode == "conversation"
-    assert snapshot.conversation_min_messages == 8
+    assert snapshot.conversation_min_messages == 20
     floor = _snapshot(
         engine,
         processing=_processing(enabled=True, judgeRoute="r", conversationMinMessages=3),

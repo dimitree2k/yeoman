@@ -32,6 +32,7 @@ from yeoman_gateway.policy.engine import ParticipationSnapshot
 from yeoman_gateway.processing.participation import (
     ParticipationDecisionError,
     ParticipationOpportunity,
+    render_participation_body,
 )
 from yeoman_gateway.processing.participation_knowledge import (
     ParticipationKnowledgeReaders,
@@ -60,7 +61,7 @@ class ParticipationContextBounds:
     #: Conversation view floor: below this many visible conversation messages, the
     #: newest earlier window messages before it are added as marked earlier context.
     #: ``0`` disables the floor.
-    conversation_min_messages: int = 8
+    conversation_min_messages: int = 20
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,7 +236,7 @@ class ParticipationContextBuilder:
                 continue
             if str(row.get("chat_id") or "") != str(opportunity.chat_id):
                 continue
-            if self._source_rejection(
+            if not _is_arvid_row(row) and self._source_rejection(
                 row,
                 source_id=source_id,
                 opportunity=opportunity,
@@ -246,6 +247,10 @@ class ParticipationContextBuilder:
                 # Optional sources are data, not authority: remove them before prompt
                 # construction, while required-source failures remain hard errors.
                 continue
+            if _is_arvid_row(row):
+                timestamp_ms = _row_timestamp_ms(row)
+                if timestamp_ms is None or not since_ms <= timestamp_ms <= moment:
+                    continue
             optional.append(dict(row))
             seen_optional.add(source_id)
 
@@ -355,6 +360,7 @@ class ParticipationContextBuilder:
             "channel": opportunity.channel,
             "chat_id": opportunity.chat_id,
             "opportunity_id": opportunity.opportunity_id,
+            "opportunity_time_ms": opportunity.created_at_ms,
             "trigger": opportunity.trigger,
             "lane": opportunity.lane,
             "messages": messages,
@@ -1005,7 +1011,7 @@ def _render_reservation_limits(value: Any) -> dict[str, list[list[Any]]]:
 def _render_message(row: Mapping[str, Any]) -> dict[str, object]:
     """One context message. Media summaries are reused, never invented."""
     text = str(row.get("text") or "").strip()
-    media_summary = ""
+    media_summary = str(row.get("media_summary") or "").strip()
     if "[Derived description]:" in text:
         text, _, description = text.partition("[Derived description]:")
         media_summary = "[Derived description]:" + description
@@ -1016,7 +1022,8 @@ def _render_message(row: Mapping[str, Any]) -> dict[str, object]:
     return {
         "event_id": _row_id(row),
         "message_id": _row_id(row),
-        "sender": str(row.get("sender_name") or row.get("sender_id") or row.get("participant") or "?"),
+        "from_arvid": _is_arvid_row(row),
+        "sender": "Arvid" if _is_arvid_row(row) else str(row.get("sender_name") or row.get("sender_id") or row.get("participant") or "?"),
         "sender_id": str(row.get("sender_id") or row.get("participant") or ""),
         "text": text,
         "media_summary": media_summary,
@@ -1036,7 +1043,7 @@ def _quoted_entry(row: Mapping[str, Any], *, shown: bool) -> dict[str, object]:
     """One quoted message for the judge and the writer."""
     from_arvid = _is_arvid_row(row)
     rendered = _render_message(row)
-    text = str(rendered["text"] or "") or str(rendered["media_summary"] or "")
+    text = render_participation_body(rendered)
     return {
         "message_id": _row_id(row),
         "sender": "Arvid" if from_arvid else str(rendered["sender"]),
@@ -1110,7 +1117,7 @@ def _knowledge_query(context: Mapping[str, Any], source_ids: tuple[str, ...]) ->
     for row in rows:
         if not isinstance(row, Mapping):
             continue
-        text = str(row.get("text") or row.get("media_summary") or "").strip()
+        text = render_participation_body(row)
         if not text:
             continue
         message_id = _row_id(row)

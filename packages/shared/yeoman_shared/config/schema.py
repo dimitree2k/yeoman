@@ -872,7 +872,7 @@ class ProcessingParticipationConfig(BaseModel):
     #: Conversation view floor: a conversation with fewer visible messages also shows
     #: the newest earlier window messages, marked as earlier context. ``0`` disables it.
     conversation_min_messages: int = Field(
-        default=8, alias="conversationMinMessages", ge=0, le=100
+        default=20, alias="conversationMinMessages", ge=0, le=100
     )
     #: Weekly group reaction notes for the Judge and Writer. ``off``: never rendered;
     #: ``shadow``: evaluated beside live decisions only; ``on``: rendered. The weekly
@@ -887,6 +887,9 @@ class ProcessingParticipationConfig(BaseModel):
     )
     max_concurrent_decisions: int = Field(
         default=2, alias="maxConcurrentDecisions", ge=1, le=8
+    )
+    comment_settle_seconds: float = Field(
+        default=20, alias="commentSettleSeconds", ge=0, le=120
     )
     max_reevaluations: int = Field(default=1, alias="maxReevaluations", ge=0, le=2)
     opportunity_ttl_seconds: int = Field(

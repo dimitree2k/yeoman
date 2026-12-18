@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol, TypeAlias
@@ -175,6 +176,7 @@ class ParticipationRuntime:
         history_projector: Any = None,
         history_knowledge: Any = None,
         clock_ms: Callable[[], int] | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         direct_work_active: Callable[[str, str], bool] | None = None,
         revalidate_knowledge: Callable[[ParticipationOpportunity, Mapping[str, Any], Any], Any]
         | None = None,
@@ -202,6 +204,7 @@ class ParticipationRuntime:
         self._reactor = reactor
         self._writer_available = bool(writer_available)
         self._clock_ms = clock_ms or _now_ms
+        self._sleep = sleep
         self._direct_work_active = direct_work_active
         self._revalidate_knowledge = revalidate_knowledge
         # Paired group-notes shadow (``GroupNotesShadowRecorder``): a second, judge-only
@@ -892,7 +895,7 @@ class ParticipationRuntime:
                 snapshot, "conversation_burst_minutes", default=15
             ),
             conversation_min_messages=_snapshot_nonnegative_int(
-                snapshot, "conversation_min_messages", default=8
+                snapshot, "conversation_min_messages", default=20
             ),
         )
         remaining_budgets = (
@@ -1694,37 +1697,44 @@ class ParticipationRuntime:
             return self._direct_superseded()
         self._count("generated")
         try:
-            fresh = await self._fresh_comment_state(
-                opportunity,
-                snapshot=snapshot,
-                inputs=inputs,
-                context=context,
-            )
+            await self._settle_comment(opportunity, snapshot, decision, context)
         except ParticipationBlockedError as blocked:
             await self._release_comment(opportunity, effect_id, blocked.reason)
             await self._record(opportunity, "stale_discarded", blocked.reason)
             return {"status": "comment_skipped", "reason": blocked.reason}
-        if fresh is not None:
-            return await self._reconsider_comment(
-                initial_opportunity=opportunity,
-                initial_snapshot=snapshot,
-                initial_inputs=inputs,
-                initial_context=context,
-                initial_decision=decision,
+        async with self._fresh_comment_history(opportunity.channel):
+            try:
+                fresh = await self._fresh_comment_state(
+                    opportunity,
+                    snapshot=snapshot,
+                    inputs=inputs,
+                    context=context,
+                )
+            except ParticipationBlockedError as blocked:
+                await self._release_comment(opportunity, effect_id, blocked.reason)
+                await self._record(opportunity, "stale_discarded", blocked.reason)
+                return {"status": "comment_skipped", "reason": blocked.reason}
+            if fresh is not None:
+                return await self._reconsider_comment(
+                    initial_opportunity=opportunity,
+                    initial_snapshot=snapshot,
+                    initial_inputs=inputs,
+                    initial_context=context,
+                    initial_decision=decision,
+                    effect_id=effect_id,
+                    text=None if fresh.knowledge_changed else text,
+                    fresh=fresh,
+                )
+            return await self._submit_comment(
+                opportunity=opportunity,
+                snapshot=snapshot,
+                inputs=inputs,
+                decision=decision,
+                text=text,
+                context=context,
                 effect_id=effect_id,
-                text=None if fresh.knowledge_changed else text,
-                fresh=fresh,
+                evaluation_index=0,
             )
-        return await self._submit_comment(
-            opportunity=opportunity,
-            snapshot=snapshot,
-            inputs=inputs,
-            decision=decision,
-            text=text,
-            context=context,
-            effect_id=effect_id,
-            evaluation_index=0,
-        )
 
     async def _draft(
         self,
@@ -1959,6 +1969,32 @@ class ParticipationRuntime:
         text: str | None,
         fresh: _FreshCommentState,
     ) -> dict[str, object]:
+        async with AsyncExitStack() as history_scopes:
+            return await self._reconsider_comment_scoped(
+                initial_opportunity=initial_opportunity,
+                initial_snapshot=initial_snapshot,
+                initial_inputs=initial_inputs,
+                initial_context=initial_context,
+                initial_decision=initial_decision,
+                effect_id=effect_id,
+                text=text,
+                fresh=fresh,
+                history_scopes=history_scopes,
+            )
+
+    async def _reconsider_comment_scoped(
+        self,
+        *,
+        initial_opportunity: ParticipationOpportunity,
+        initial_snapshot: Mapping[str, Any],
+        initial_inputs: ParticipationDecisionInputs,
+        initial_context: Mapping[str, Any],
+        initial_decision: ParticipationDecision,
+        effect_id: str,
+        text: str | None,
+        fresh: _FreshCommentState,
+        history_scopes: AsyncExitStack,
+    ) -> dict[str, object]:
         """Bound stale-draft rejudgement while retaining one delivery reservation."""
         del initial_inputs
         # Re-evaluation is bounded by the admission's original setting.  A live
@@ -2000,6 +2036,9 @@ class ParticipationRuntime:
         evaluation_index = 1
 
         while True:
+            await history_scopes.enter_async_context(
+                self._fresh_comment_history(initial_opportunity.channel)
+            )
             if evaluation_index > max_reevaluations:
                 await self._release_comment(
                     initial_opportunity, effect_id, "context_changed"
@@ -2390,6 +2429,17 @@ class ParticipationRuntime:
             current_decision = reevaluated
 
             try:
+                await self._settle_comment(
+                    initial_opportunity, initial_snapshot, current_decision, current.context
+                )
+            except ParticipationBlockedError as blocked:
+                await self._release_comment(initial_opportunity, effect_id, blocked.reason)
+                await self._record(current.opportunity, "stale_discarded", blocked.reason)
+                return {"status": "comment_skipped", "reason": blocked.reason}
+            await history_scopes.enter_async_context(
+                self._fresh_comment_history(initial_opportunity.channel)
+            )
+            try:
                 newer = await self._fresh_comment_state(
                     current.opportunity,
                     snapshot=current.snapshot,
@@ -2486,6 +2536,61 @@ class ParticipationRuntime:
             )[:1200]
             context["knowledge_rendered_chars"] = len(str(context["selected_knowledge_text"]))
         return changed
+
+    async def _settle_comment(
+        self,
+        opportunity: ParticipationOpportunity,
+        snapshot: Mapping[str, Any],
+        decision: ParticipationDecision,
+        context: Mapping[str, Any],
+    ) -> None:
+        """Let companion messages arrive before the existing freshness/rejudge gate.
+
+        The ledger hold is scoped to this chat; no store transaction or projector
+        operation lock spans this await.
+        """
+        if decision.intent == "direct":
+            return
+        seconds = float(snapshot.get("comment_settle_seconds", 20))
+        if not 0 <= seconds <= 120:
+            raise ParticipationBlockedError("invalid_snapshot")
+        if not seconds:
+            return
+        from yeoman_gateway.processing.participation_context import _row_timestamp_ms
+
+        rows = context.get("messages") or ()
+        timestamps = [
+            value for row in rows if isinstance(row, Mapping) and not row.get("from_arvid")
+            if (value := _row_timestamp_ms(row)) is not None
+        ]
+        newest_ms = max(timestamps, default=opportunity.created_at_ms)
+        # Quiet period after the later of the newest message and the finished draft:
+        # a companion message can reach the gateway seconds after its own timestamp.
+        settle_at_ms = max(newest_ms, int(self._clock_ms())) + int(seconds * 1000)
+        deadline_ms = opportunity.created_at_ms + _snapshot_int(
+            snapshot, "opportunity_ttl_seconds", "ttl_seconds", default=120
+        ) * 1000
+        if settle_at_ms > deadline_ms or int(self._clock_ms()) > deadline_ms:
+            raise ParticipationBlockedError("deadline_expired")
+        remaining_ms = settle_at_ms - int(self._clock_ms())
+        if remaining_ms > 0:
+            await self._sleep(remaining_ms / 1000)
+        if int(self._clock_ms()) > deadline_ms:
+            raise ParticipationBlockedError("deadline_expired")
+
+    @asynccontextmanager
+    async def _fresh_comment_history(self, channel: str) -> AsyncIterator[None]:
+        if self._history_projector is None or channel != "whatsapp":
+            yield
+            return
+        from yeoman_gateway.history.context import (
+            history_knowledge_scope,
+            history_refreshed_turn,
+        )
+
+        async with history_refreshed_turn(self._history_projector) as history:
+            with history_knowledge_scope(history, self._history_knowledge):
+                yield
 
     async def _fresh_comment_state(
         self,
@@ -2771,6 +2876,7 @@ def _snapshot_mapping(snapshot: Any) -> dict[str, Any]:
         "context_max_messages",
         "context_mode",
         "conversation_min_messages",
+        "comment_settle_seconds",
         "max_reevaluations",
         "opportunity_ttl_seconds",
         "participation",

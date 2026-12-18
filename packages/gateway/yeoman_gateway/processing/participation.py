@@ -49,6 +49,15 @@ MAX_EVIDENCE_IDS = 8
 #: Judge view line between earlier context (below the conversation floor) and the
 #: conversation itself.
 EARLIER_CONTEXT_SEPARATOR = "— pause: the messages above are from before this conversation —"
+PARTICIPATION_TRANSCRIPT_MAX_CHARS = 12_000
+
+
+def render_participation_body(row: Mapping[str, Any]) -> str:
+    """Caption first, followed by labelled media evidence, shared by every reader."""
+    text = str(row.get("text") or "").strip()
+    media = str(row.get("media_summary") or "").strip()
+    return " ".join(part for part in (text, f"[{media}]" if media else "") if part)
+
 
 #: Stable reason codes. They are part of the recorded failure vocabulary.
 DECISION_ERROR_REASONS: tuple[str, ...] = (
@@ -585,7 +594,7 @@ class ParticipationJudge:
                 for row in messages if isinstance(row, Mapping)
             )
         target_sizes = [
-            len(f"[CURRENT] {row.get('sender') or '?'}: {str(row.get('text') or row.get('media_summary') or '').strip()}")
+            len(f"[CURRENT] {row.get('sender') or '?'}: {render_participation_body(row)}")
             for row in messages
             if isinstance(row, Mapping)
             and str(row.get("event_id") or row.get("message_id") or "") in current_ids
@@ -608,21 +617,21 @@ class ParticipationJudge:
             max_target + len(knowledge_block) + len(notes_block)
             + len(stance_block) + len(state_block)
         )
-        if fixed_length + 2 > 4000 and state_block:
+        if fixed_length + 2 > PARTICIPATION_TRANSCRIPT_MAX_CHARS and state_block:
             _drop_group_state(context)
             state_block = ""
             fixed_length = (
                 max_target + len(knowledge_block) + len(notes_block) + len(stance_block)
             )
-        if fixed_length + 2 > 4000 and stance_block:
+        if fixed_length + 2 > PARTICIPATION_TRANSCRIPT_MAX_CHARS and stance_block:
             _drop_reception_stance(context)
             stance_block = ""
             fixed_length = max_target + len(knowledge_block) + len(notes_block)
-        if fixed_length + 2 > 4000 and notes_block:
+        if fixed_length + 2 > PARTICIPATION_TRANSCRIPT_MAX_CHARS and notes_block:
             _drop_group_notes(context)
             notes_block = ""
             fixed_length = max_target + len(knowledge_block)
-        if fixed_length + 2 > 4000 and knowledge:
+        if fixed_length + 2 > PARTICIPATION_TRANSCRIPT_MAX_CHARS and knowledge:
             context.pop("selected_knowledge_text", None)
             selection = context.get("_knowledge_selection")
             if selection is not None:
@@ -633,7 +642,7 @@ class ParticipationJudge:
             knowledge = ""
             knowledge_block = ""
             fixed_length = max_target
-        if max_target > 4000 or fixed_length + 2 > 4000:
+        if max_target > PARTICIPATION_TRANSCRIPT_MAX_CHARS or fixed_length + 2 > PARTICIPATION_TRANSCRIPT_MAX_CHARS:
             raise ParticipationDecisionError("context_too_large", detail="context_budget_exceeded")
 
         dropped: list[str] = []
@@ -1203,13 +1212,10 @@ class _JudgeContext:
             if event_id:
                 evidence.add(event_id)
                 message_ids.add(event_id)
-            sender = str(item.get("sender") or item.get("speaker") or "?").strip() or "?"
-            text = str(item.get("text") or "").strip()
-            media = str(item.get("media_summary") or "").strip()
-            if text and has_current_source_ids and event_id not in current_source_ids:
-                # Context only: a long paste is placed by its head and tail.
-                text = _judge_context_text(text)
-            body = text if text else (f"[{media}]" if media else "[no text]")
+            sender = "Arvid" if item.get("from_arvid") else str(item.get("sender") or item.get("speaker") or "?").strip() or "?"
+            body = render_participation_body(item) or "[no text]"
+            if has_current_source_ids and event_id not in current_source_ids:
+                body = _judge_context_text(body)
             # The id is labelled explicitly: a bare bracketed prefix invites the model
             # to copy the brackets into evidence_ids, which then fails validation.
             reply_id = str(item.get("reply_to_message_id") or "").strip()
@@ -1229,9 +1235,10 @@ class _JudgeContext:
                 anchor_ids.add(effect_id)
                 evidence.add(effect_id)
             text = str(item.get("message") or "").strip()
-            lines.append(
-                f'id="{provider_id or effect_id or "?"}" from=Arvid (delivered): {text}'
-            )
+            if provider_id not in message_ids:
+                lines.append(
+                    f'id="{provider_id or effect_id or "?"}" from=Arvid (delivered): {text}'
+                )
         allowed_actions = tuple(
             str(item).strip()
             for item in (context.get("allowed_actions") or ("silence",))
@@ -1433,9 +1440,11 @@ __all__ = [
     "MAX_EVIDENCE_IDS",
     "MAX_PURPOSE_CHARS",
     "MAX_REASON_CHARS",
+    "PARTICIPATION_TRANSCRIPT_MAX_CHARS",
     "ParticipationDecision",
     "ParticipationDecisionError",
     "ParticipationJudge",
     "ParticipationOpportunity",
+    "render_participation_body",
     "response_format_for",
 ]

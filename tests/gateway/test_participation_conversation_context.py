@@ -387,3 +387,20 @@ def test_knowledge_log_line_names_the_group_note_week_per_stage() -> None:
         logger.remove(sink)
     assert lines[0].rstrip().endswith("group_notes=2026-W41")
     assert lines[1].rstrip().endswith("group_notes=budget_dropped")
+
+
+@pytest.mark.asyncio
+async def test_writer_marks_earlier_rows_with_age_before_current_conversation(tmp_path: Path) -> None:
+    from yeoman_gateway.adapters.responder_llm import _render_participation_transcript
+    from yeoman_gateway.processing.participation import PARTICIPATION_TRANSCRIPT_MAX_CHARS
+
+    builder = await _builder(tmp_path)
+    archive = builder._history_projector
+    _record(archive, message_id="old", text="Unrelated question", minutes_ago=55)
+    _record(archive, message_id="new", text="Captioned image", minutes_ago=0)
+    context = await _build_context(builder, _opportunity("new"), bounds=_bounds("conversation", conversation_min_messages=20))
+    context["target_message_id"] = "new"
+    rendered = _render_participation_transcript(context)
+    assert PARTICIPATION_TRANSCRIPT_MAX_CHARS == 12000
+    assert "anna (55 min earlier): Unrelated question" in rendered
+    assert rendered.index("Unrelated question") < rendered.index(EARLIER_CONTEXT_SEPARATOR) < rendered.index("Captioned image")

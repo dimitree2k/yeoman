@@ -1298,6 +1298,7 @@ def _build_participation_runtime(
             "conversation_burst_minutes": int(config.consciousness.burst_window_minutes),
             "context_revision": context_revision,
             "current_source_ids": current_source_ids,
+            "comment_settle_seconds": float(resolved.comment_settle_seconds),
             "max_reevaluations": int(resolved.max_reevaluations),
             "opportunity_ttl_seconds": int(resolved.opportunity_ttl_seconds),
             "judge_calls_per_hour": int(
