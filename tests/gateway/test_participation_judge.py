@@ -510,7 +510,7 @@ async def test_oversized_context_is_refused_before_the_provider_call() -> None:
     with pytest.raises(ParticipationDecisionError) as error:
         await judge.decide(_opportunity(), huge)
     assert error.value.reason == "context_too_large"
-    assert error.value.detail == "context_budget_exceeded"
+    assert error.value.detail == "required_judge_evidence_overflow"
     assert client.calls == []
 
 
@@ -1048,11 +1048,11 @@ async def test_writer_required_target_and_knowledge_budget_is_finalized_before_j
     decision = await judge.decide(_opportunity(), context)
 
     request = "\n".join(message["content"] for message in client.calls[0])
-    assert "A relevant fact" not in request
+    assert "A relevant fact" in request
     assert "x" * 3900 in request
-    assert "selected_knowledge_text" not in context
-    assert context["knowledge_selection_status"] == "budget_dropped"
-    assert context["knowledge_selected_count"] == 0
+    assert "selected_knowledge_text" in context
+    assert context["knowledge_selection_status"] == "selected"
+    assert context["knowledge_selected_count"] == 1
     assert decision.action == "silence"
 
 

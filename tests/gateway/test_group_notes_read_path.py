@@ -277,7 +277,7 @@ def test_judge_drops_group_notes_before_knowledge() -> None:
 
 
 def test_writer_budget_drops_group_notes_whole_before_knowledge() -> None:
-    knowledge = "k" * 3700
+    knowledge = "k" * 11700
     context = _fit(_budget_context(optional=0, knowledge=knowledge, notes="n" * 400),
                    max_input_tokens=100_000)
     assert context["group_notes_status"] == "budget_dropped"

@@ -203,8 +203,8 @@ async def test_replay_rebuilds_both_views_as_of_the_opportunity(tmp_path: Path) 
     assert [item.opportunity_id for item in opportunities] == ["opp-2", "opp-1", "opp-3"]
     by_id = {record["opportunity_id"]: record for record in records}
     first = by_id["opp-1"]
-    assert first["A"]["message_ids"] == ["old-1", "old-2", "new-1", "new-2"]
-    assert first["B"]["message_ids"] == ["new-1", "new-2"]
+    assert first["A"]["message_ids"] == ["old-1", "old-2", "new-1", "arvid-1", "new-2"]
+    assert first["B"]["message_ids"] == ["new-1", "arvid-1", "new-2"]
     assert first["B"]["context_mode"] == "conversation"
     stats = first["B"]["conversation"]
     assert stats["reaction_count"] == 1  # the 😂 came after the opportunity
@@ -485,7 +485,7 @@ async def test_floor_in_the_replay_adds_earlier_context_to_b(tmp_path: Path) -> 
     _, records, _ = await _run(tmp_path, judged=False, floor=8)
     by_id = {record["opportunity_id"]: record for record in records}
     b = by_id["opp-1"]["B"]
-    assert b["message_ids"] == ["old-1", "old-2", "new-1", "new-2"]
+    assert b["message_ids"] == ["old-1", "old-2", "new-1", "arvid-1", "new-2"]
     assert b["conversation"]["earlier_messages"] == 2
     assert b["conversation"]["message_count"] == 3  # the conversation itself only
 
