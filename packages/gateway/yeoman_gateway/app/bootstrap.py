@@ -947,7 +947,7 @@ def _build_vision_failure_alert(
 
 
 def _build_short_reply_reactor(
-    config: "Config", store: object | None
+    config: "Config", store: object | None, *, stance_reader: Any | None = None
 ) -> "ShortReplyReactor | None":
     """Build the optional short-reply decision without widening managed chat access."""
     settings = config.processing.short_reply
@@ -997,7 +997,9 @@ def _build_short_reply_reactor(
         len(effective),
         settings.fallback,
     )
-    return ShortReplyReactor(decider=decider, history=store, settings=settings)
+    return ShortReplyReactor(
+        decider=decider, history=store, settings=settings, stance_reader=stance_reader
+    )
 
 
 def _offer_participation_trigger(
@@ -3575,18 +3577,18 @@ def build_gateway_runtime(
         checker = getattr(current, "reception_tuning_enabled", None)
         return bool(checker(channel, chat_id)) if callable(checker) else False
 
+    direct_stance_reader = (
+        StanceNotesReader(
+            knowledge=knowledge_service,
+            tuning=_live_reception_tuning,
+            bounds=lambda: StanceBounds.from_config(config),
+            moments=build_moments_reader(),
+        )
+        if knowledge_service is not None
+        else None
+    )
     responder.set_reception_tuning(
-        tuning=_live_reception_tuning,
-        stance_reader=(
-            StanceNotesReader(
-                knowledge=knowledge_service,
-                tuning=_live_reception_tuning,
-                bounds=lambda: StanceBounds.from_config(config),
-                moments=build_moments_reader(),
-            )
-            if knowledge_service is not None
-            else None
-        ),
+        tuning=_live_reception_tuning, stance_reader=direct_stance_reader,
     )
     if policy_engine is not None:
         policy_engine.validate(policy_validation_tools(set(responder.tool_names)))
@@ -3881,7 +3883,9 @@ def build_gateway_runtime(
         service_effects=service_effects,
         forward_target_resolver=policy_adapter.resolve_whatsapp_group,
         forward_source_lookup=channels.lookup_message,
-        short_reply_reactor=_build_short_reply_reactor(config, processing_store),
+        short_reply_reactor=_build_short_reply_reactor(
+            config, processing_store, stance_reader=direct_stance_reader
+        ),
     )
 
     def _choose_voice_phrase(job: CronJob, phrases: list[str]) -> str:

@@ -239,3 +239,18 @@ async def test_a_duplicate_delivery_reacts_only_once() -> None:
     await middleware(second, _downstream)
     assert len(_reactions(first)) == 1 and _reactions(second) == []
     assert len(reactor._decider.calls) == 1
+
+
+async def test_jab_verdict_uses_answer_path_and_event_sender(tmp_path):
+    from yeoman_gateway.processing.store import ProcessingStore
+    store = ProcessingStore(tmp_path / "jab.db")
+    reactor = _reactor(ShortReplyVerdict(action="answer", jab=True))
+    reactor._history = store
+    ctx = _ctx("Du bist unnütz")
+    await ImplicitBotAddressMiddleware(short_reply_reactor=reactor)(ctx, _downstream)
+    assert ctx.reply == "downstream reached" and _reactions(ctx) == []
+    assert reactor._decider.calls
+    with store._lock:
+        row = store._conn.execute("SELECT sender_principal, jab FROM short_reply_decisions").fetchone()
+    assert tuple(row) == (ctx.event.sender_id, 1)
+    store.close()

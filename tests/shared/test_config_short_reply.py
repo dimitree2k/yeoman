@@ -8,6 +8,7 @@ from yeoman_shared.config.schema import ProcessingConfig
 
 def test_short_reply_is_off_by_default() -> None:
     config = ProcessingConfig()
+    assert config.short_reply.jab_comeback_window_minutes == 30
     assert config.short_reply.mode == "off"
     assert config.short_reply.mode_for("whatsapp", "g@g.us") == "off"
     assert config.short_reply.fallback_emojis == ["👍", "🤙", "😄"]
@@ -71,3 +72,14 @@ def test_unknown_mode_and_unknown_keys_are_rejected() -> None:
         ProcessingConfig.model_validate({"short_reply": {"mode": "loud"}})
     with pytest.raises(ValidationError):
         ProcessingConfig.model_validate({"short_reply": {"surprise": True}})
+
+
+@pytest.mark.parametrize("minutes", [0, 1441])
+def test_jab_window_is_bounded(minutes):
+    with pytest.raises(ValidationError):
+        ProcessingConfig.model_validate({"shortReply": {"jabComebackWindowMinutes": minutes}})
+
+
+def test_jab_window_accepts_runtime_alias():
+    config = ProcessingConfig.model_validate({"shortReply": {"jabComebackWindowMinutes": 15}})
+    assert config.short_reply.jab_comeback_window_minutes == 15

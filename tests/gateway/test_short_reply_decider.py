@@ -207,3 +207,33 @@ async def test_the_prompt_makes_every_request_to_arvid_an_answer() -> None:
     assert "A request for Arvid to do something" in system
     assert "even when it is short, joking or impatient" in system
     assert verdict.action == "answer"
+
+
+@pytest.mark.parametrize("field,expected", [
+    ('', False), (',"jab":true', True), (',"jab":false', False),
+    (',"jab":"true"', False), (',"jab":1', False), (',"jab":null', False),
+])
+async def test_jab_is_an_optional_strict_boolean(field, expected):
+    verdict = await _decider(_Client('{"action":"answer"' + field + '}')).decide(
+        ShortReplyInput(text="Du bist unnütz")
+    )
+    assert verdict.jab is expected
+
+
+@pytest.mark.parametrize("stance", ["", "Warm teasing", "👨‍👩‍👧‍👦" * 601])
+async def test_stance_is_optional_and_bounded(stance):
+    client = _Client('{"action":"none"}')
+    await _decider(client).decide(ShortReplyInput(text="ok", sender_stance=stance))
+    user = client.calls[0]["messages"][1]["content"]
+    assert ("What Arvid knows about how this person treats him:" in user) is bool(stance)
+    if stance:
+        from yeoman_gateway.short_reply.signals import truncate_graphemes
+        assert user.endswith(truncate_graphemes(stance, 600))
+
+
+def test_prompt_defines_jabs_and_stop_request_precedence():
+    from yeoman_gateway.short_reply.decider import SHORT_REPLY_PROMPT
+    assert "competence taunt" in SHORT_REPLY_PROMPT
+    assert "plainly affectionate teasing" in SHORT_REPLY_PROMPT
+    assert "always none, jab=false" in SHORT_REPLY_PROMPT
+    assert "overrides the request rule" in SHORT_REPLY_PROMPT

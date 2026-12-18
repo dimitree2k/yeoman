@@ -227,3 +227,14 @@ def test_the_orchestrator_hands_the_reactor_to_the_middleware() -> None:
     from yeoman_gateway.core.orchestrator import Orchestrator
 
     assert "short_reply_reactor" in inspect.signature(Orchestrator.__init__).parameters
+
+
+def test_builder_passes_the_optional_direct_stance_reader(monkeypatch):
+    class Client:
+        model = "openai/gpt-6-luna"
+        def __init__(self, **kwargs):
+            pass
+    monkeypatch.setattr(model_route, "RouteClient", Client)
+    reader = object()
+    reactor = bootstrap._build_short_reply_reactor(_config("live"), _Store(), stance_reader=reader)
+    assert reactor._stance_reader is reader

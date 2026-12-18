@@ -867,6 +867,7 @@ class ProcessingStore:
                     version += 1
                 self._ensure_participation_schema(self._conn)
                 self._ensure_thread_lifecycle_schema(self._conn)
+                self._ensure_short_reply_jab_schema(self._conn)
                 self._conn.execute(
                     "INSERT INTO meta (key, value) VALUES ('schema_version', ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -876,6 +877,17 @@ class ProcessingStore:
                 self._conn.execute("ROLLBACK")
                 raise
             self._conn.execute("COMMIT")
+
+    @staticmethod
+    def _ensure_short_reply_jab_schema(conn: sqlite3.Connection) -> None:
+        # Additive and idempotent, including databases with the existing schema version.
+        columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(short_reply_decisions)")}
+        for name, definition in (
+            ("sender_principal", "TEXT NOT NULL DEFAULT ''"),
+            ("jab", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if name not in columns:
+                conn.execute(f"ALTER TABLE short_reply_decisions ADD COLUMN {name} {definition}")
 
     @staticmethod
     def _ensure_thread_lifecycle_schema(conn: sqlite3.Connection) -> None:
@@ -1838,6 +1850,40 @@ class ProcessingStore:
                 (*key, str(mode), "cooldown" if cooling else "pending", now, now),
             )
         return ShortReplyClaim("cooldown" if cooling else "claimed")
+
+    def reserve_jab_comeback(
+        self, *, channel: str, chat_id: str, message_id: str,
+        sender_principal: str, now_ms: int, window_minutes: int,
+    ) -> bool:
+        """Atomically reserve one comeback before dispatch; uncertainty consumes the slot.
+
+        Shadow reservations use their own budget and cannot suppress live answers.
+        Pending reservations count too, including a crash before completion.
+        """
+        if not sender_principal:
+            return False
+        key = (str(channel), str(chat_id), str(message_id))
+        with self._write() as conn:
+            claim = conn.execute(
+                "SELECT mode, status FROM short_reply_decisions "
+                "WHERE channel = ? AND chat_id = ? AND message_id = ?", key,
+            ).fetchone()
+            if claim is None or claim["status"] != "pending":
+                return False
+            spent = conn.execute(
+                "SELECT 1 FROM short_reply_decisions WHERE channel = ? AND chat_id = ? "
+                "AND sender_principal = ? AND mode = ? AND jab = 1 AND updated_ms >= ? LIMIT 1",
+                (key[0], key[1], str(sender_principal), claim["mode"],
+                 int(now_ms) - int(window_minutes) * 60_000),
+            ).fetchone()
+            if spent is not None:
+                return False
+            conn.execute(
+                "UPDATE short_reply_decisions SET sender_principal = ?, jab = 1, updated_ms = ? "
+                "WHERE channel = ? AND chat_id = ? AND message_id = ?",
+                (str(sender_principal), int(now_ms), *key),
+            )
+            return True
 
     def complete_short_reply(
         self,

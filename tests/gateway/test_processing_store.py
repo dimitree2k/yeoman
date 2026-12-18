@@ -921,3 +921,42 @@ def test_short_reply_rate_claim_counts_unknown_nonrepeatable_effects(tmp_path):
 
     assert db.claim_short_reply(message_id="next", now_ms=10_002, **_CLAIM).status == "cooldown"
     db.close()
+
+
+def test_old_short_reply_schema_migrates_idempotently(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE short_reply_decisions (channel TEXT, chat_id TEXT, "
+                     "message_id TEXT, mode TEXT DEFAULT 'live', status TEXT, emoji TEXT, "
+                     "created_ms INTEGER, updated_ms INTEGER, "
+                     "PRIMARY KEY(channel, chat_id, message_id))")
+        conn.execute("INSERT INTO short_reply_decisions VALUES "
+                     "('whatsapp', 'g@g.us', 'old', 'live', 'answer', NULL, 1, 1)")
+    for _ in range(2):
+        store = ProcessingStore(path)
+        store.close()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT sender_principal, jab, status FROM short_reply_decisions").fetchall() == [
+            ("", 0, "answer")]
+
+
+def test_jab_reservations_are_atomic_and_shadow_does_not_spend_live_budget(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    path = tmp_path / "jab.db"
+    store = ProcessingStore(path)
+    key = dict(channel="whatsapp", chat_id="g@g.us")
+    for message, mode in [("shadow", "shadow"), ("one", "live"), ("two", "live")]:
+        store.claim_short_reply(**key, message_id=message, now_ms=1000, count=20,
+                                window_seconds=120, cooldown_seconds=600, mode=mode)
+    def reserve(message):
+        db = ProcessingStore(path)
+        try:
+            return db.reserve_jab_comeback(**key, message_id=message,
+                sender_principal="sender", now_ms=1000, window_minutes=30)
+        finally:
+            db.close()
+    assert reserve("shadow") is True
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(reserve, ["one", "two"])) == [False, True]
+    store.close()

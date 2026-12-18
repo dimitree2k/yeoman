@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from pydantic_settings import BaseSettings, EnvSettingsSource, PydanticBaseSettingsSource
 
 from yeoman_shared.config.defaults import (
+    DEFAULT_JAB_COMEBACK_WINDOW_MINUTES,
     DEFAULT_KNOWLEDGE,
     DEFAULT_MEMORY,
     DEFAULT_PROCESSING_DB_PATH,
@@ -970,6 +971,12 @@ class ProcessingShortReplyConfig(BaseModel):
     max_candidates: int = Field(default=3, alias="maxCandidates", ge=1, le=5)
     variety_window_minutes: int = Field(
         default=30, alias="varietyWindowMinutes", ge=1, le=1440
+    )
+    #: One jab comeback per sender/chat in this window; model decides what is a jab.
+    jab_comeback_window_minutes: int = Field(
+        default=DEFAULT_JAB_COMEBACK_WINDOW_MINUTES, alias="jabComebackWindowMinutes",
+        ge=1, le=1440,
+        description="Minutes before another jab comeback to the same sender in this chat (default 30).",
     )
     variety_history: int = Field(default=5, alias="varietyHistory", ge=1, le=50)
     fallback: Literal["neutral_rotation", "silence"] = "neutral_rotation"
