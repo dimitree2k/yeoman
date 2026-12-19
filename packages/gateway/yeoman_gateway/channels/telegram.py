@@ -12,6 +12,7 @@ from loguru import logger
 from telegram import BotCommand, Update
 from telegram.constants import MessageEntityType
 from telegram.error import (
+    BadRequest,
     Conflict,
     Forbidden,
     InvalidToken,
@@ -436,13 +437,23 @@ class TelegramChannel(BaseChannel):
             logger.error(f"Invalid chat_id: {msg.chat_id}")
             return
         except Exception as e:
-            # Fallback to plain text if HTML parsing fails
-            logger.warning(f"HTML parse failed, falling back to plain text: {e}")
+            # A network failure is not a markup problem: retry once with the same
+            # formatting. BadRequest subclasses NetworkError but means rejected markup.
+            network = isinstance(e, NetworkError) and not isinstance(e, BadRequest)
+            if network:
+                logger.warning(f"Telegram send network error, retrying once: {e}")
+            else:
+                logger.warning(f"HTML parse failed, falling back to plain text: {e}")
             try:
                 chat_id, topic = self._address(msg.chat_id)
-                sent = await self._app.bot.send_message(
-                    chat_id=chat_id, text=msg.content, **topic
-                )
+                if network:
+                    sent = await self._app.bot.send_message(
+                        chat_id=chat_id, text=html_content, parse_mode="HTML", **topic
+                    )
+                else:
+                    sent = await self._app.bot.send_message(
+                        chat_id=chat_id, text=msg.content, **topic
+                    )
             except Exception as e2:
                 logger.error(f"Error sending Telegram message: {e2}")
                 return
