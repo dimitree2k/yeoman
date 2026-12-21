@@ -296,6 +296,21 @@ class TelegramChannel(BaseChannel):
             except (InvalidToken, Forbidden) as exc:
                 await self._shutdown_app()
                 self._hold_needs_human(exc)
+            except NetworkError as exc:
+                # BadRequest subclasses NetworkError but is a rejected request, not a blip.
+                if isinstance(exc, BadRequest):
+                    raise
+                await self._shutdown_app()
+                if not self._running:
+                    return
+                # A blip while connecting must not end the channel: spend budget and retry.
+                self._count_network_error()
+                logger.warning(
+                    "Telegram start failed with a network error {}: {}; retrying",
+                    exc.__class__.__name__,
+                    exc,
+                )
+                await asyncio.sleep(_HOLD_POLL_S)
 
     async def _poll_until_held(self) -> None:
         """Run one polling session; returns when stopped or when the owner pauses Telegram."""
@@ -393,8 +408,11 @@ class TelegramChannel(BaseChannel):
         if self._app:
             logger.info("Stopping Telegram bot...")
             app, self._app = self._app, None
-            await app.updater.stop()
-            await app.stop()
+            # A session that failed while starting may never have begun polling.
+            if app.updater is not None and app.updater.running:
+                await app.updater.stop()
+            if app.running:
+                await app.stop()
             await app.shutdown()
 
     async def send(self, msg: OutboundMessage) -> None:
