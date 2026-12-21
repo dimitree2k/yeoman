@@ -45,7 +45,8 @@ def _stoppable_app(bot: object) -> tuple[SimpleNamespace, list[str]]:
 
     app = SimpleNamespace(
         bot=bot,
-        updater=SimpleNamespace(stop=lambda: stop("updater")),
+        running=True,
+        updater=SimpleNamespace(running=True, stop=lambda: stop("updater")),
         stop=lambda: stop("application"),
         shutdown=lambda: stop("shutdown"),
     )
