@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from yeoman_gateway.app.bootstrap import (
@@ -1334,6 +1335,7 @@ async def test_participation_writer_uses_explicit_route_provider_and_model(
     submission = _ParticipationSubmission(
         responder=responder,
         writer_profile="participation_writer",
+        consistency=SimpleNamespace(check=AsyncMock(return_value=True)),
     )
     opportunity = ParticipationOpportunity(
         opportunity_id="writer-route",
@@ -1439,6 +1441,8 @@ async def test_participation_approval_rechecks_pause_and_submits_once(
             max_tokens: int = 0,
             response_format: dict[str, object] | None = None,
         ) -> str:
+            if response_format and response_format.get("json_schema", {}).get("name") == "participation_consistency":
+                return '{"consistent":true,"problem":""}'
             del max_tokens, response_format
             type(self).calls += 1
             source_id = "source-2" if "source-2" in str(messages) else "source-1"
@@ -1606,6 +1610,8 @@ async def test_participation_approval_rechecks_pause_and_submits_once(
     )
     del runtime, _scheduler
     decision_runtime, _reconciler = decision
+    from yeoman_gateway.processing.participation_consistency import ParticipationConsistency
+    assert isinstance(decision_runtime._submission._consistency, ParticipationConsistency)
     archive.wire(decision_runtime)
     middleware = SpeakupApprovalMiddleware(
         approval_store=approval_store,

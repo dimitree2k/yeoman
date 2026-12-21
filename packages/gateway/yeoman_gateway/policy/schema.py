@@ -218,10 +218,19 @@ class SpontaneityPolicy(PolicyModel):
     enabled: bool = False
     profile: str = "off"
     daily_cap: int | None = Field(default=None, alias="dailyCap", ge=0, le=10)
+    evening_reserve: int = Field(default=0, alias="eveningReserve", ge=0, le=10)
+    evening_starts_at: str = Field(default='18:00', alias="eveningStartsAt", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     allowed_actions: list[ActionType] | None = Field(default=None, alias="allowedActions")
     preview: PreviewMode | None = None
     quiet_hours_start: str | None = Field(default=None, alias="quietHoursStart")
     quiet_hours_end: str | None = Field(default=None, alias="quietHoursEnd")
+
+    @model_validator(mode="after")
+    def validate_evening_reserve(self):
+        if self.daily_cap is not None and (self.evening_reserve or 0) > self.daily_cap:
+            raise ValueError("eveningReserve must not exceed dailyCap")
+        return self
+
 
 
 class SpontaneityPolicyOverride(PolicyModel):
@@ -230,10 +239,19 @@ class SpontaneityPolicyOverride(PolicyModel):
     enabled: bool | None = None
     profile: str | None = None
     daily_cap: int | None = Field(default=None, alias="dailyCap", ge=0, le=10)
+    evening_reserve: int | None = Field(default=None, alias="eveningReserve", ge=0, le=10)
+    evening_starts_at: str | None = Field(default=None, alias="eveningStartsAt", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     allowed_actions: list[ActionType] | None = Field(default=None, alias="allowedActions")
     preview: PreviewMode | None = None
     quiet_hours_start: str | None = Field(default=None, alias="quietHoursStart")
     quiet_hours_end: str | None = Field(default=None, alias="quietHoursEnd")
+
+    @model_validator(mode="after")
+    def validate_evening_reserve(self):
+        if self.daily_cap is not None and (self.evening_reserve or 0) > self.daily_cap:
+            raise ValueError("eveningReserve must not exceed dailyCap")
+        return self
+
 
 
 #: Owner-authored default participation guidance (participation spec section 6). The

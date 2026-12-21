@@ -2554,6 +2554,8 @@ async def test_submission_passes_policy_persona_to_writer(tmp_path: Path) -> Non
 @pytest.mark.asyncio
 async def test_submission_without_resolvable_persona_still_drafts(tmp_path: Path) -> None:
     """A missing persona file costs the draft its persona, never the comment."""
+    from unittest.mock import AsyncMock
+
     from yeoman_gateway.app.bootstrap import _ParticipationSubmission
 
     engine = PolicyEngine(
@@ -2578,6 +2580,7 @@ async def test_submission_without_resolvable_persona_still_drafts(tmp_path: Path
         responder=_Responder(),
         writer_profile="participation_writer",
         policy_adapter=_Adapter(),
+        consistency=SimpleNamespace(check=AsyncMock(return_value=True)),
     )
 
     draft = await submission.generate_draft(

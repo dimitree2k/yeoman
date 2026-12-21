@@ -760,6 +760,7 @@ class ParticipationRuntime:
         initiation_remaining = await self._remaining_capacity(
             opportunity, initiation_limits, now_ms=now_ms
         )
+        initiation_remaining = _evening_capacity(snapshot, now_ms, initiation_remaining)
         judge_limit = _snapshot_int(
             snapshot,
             "judge_calls_per_hour",
@@ -3584,3 +3585,15 @@ __all__ = [
     "ParticipationRuntime",
     "SnapshotProvider",
 ]
+
+
+def _evening_capacity(snapshot: Any, now_ms: int, remaining: int) -> int:
+    """Reserve capacity until local evening; ledger day boundaries stay unchanged."""
+    reserve = _snapshot_int(snapshot, "spontaneity_evening_reserve", default=0)
+    if reserve <= 0:
+        return remaining
+    start = _snapshot_value(snapshot, "spontaneity_evening_starts_at", "18:00")
+    current = datetime.fromtimestamp(now_ms / 1000).astimezone()
+    if current.hour * 60 + current.minute < _clock_minutes(str(start)):
+        return max(0, remaining - reserve)
+    return remaining

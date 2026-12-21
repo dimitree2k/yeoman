@@ -286,7 +286,7 @@ def test_writer_prompt_extraction_byte_identical_live(monkeypatch: pytest.Monkey
     sentinel = "synthetic extracted writer prompt"
     monkeypatch.setattr(
         "yeoman_gateway.adapters.responder_llm.build_participation_draft_prompt",
-        lambda context, purpose: sentinel,
+        lambda context, purpose, **_kwargs: sentinel,
     )
     captured: dict[str, str] = {}
 
