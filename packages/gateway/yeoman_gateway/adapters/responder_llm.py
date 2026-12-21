@@ -667,13 +667,30 @@ _PARTICIPATION_DRAFT_NOTE = (
 )
 
 
-def build_participation_draft_prompt(context: dict[str, object], purpose: str) -> str:
-    """The exact writer prompt live generation and the offline evaluation both send."""
+_PARTICIPATION_HUMOR_NOTE = (
+    "[internal note - subject only]\nSubject: {purpose}\n"
+    "Arvid finds his own punchline from the transcript, image description and today's date. "
+    "The hint is only the subject, never a premise to repeat. The punchline must be consistent "
+    "with what the target post/image actually says and with today's date. "
+    "If no genuinely sharp line comes, write " + PARTICIPATION_SKIP_TOKEN + "."
+)
+
+
+def build_participation_draft_prompt(
+    context: dict[str, object], purpose: str, *, contribution_type: str | None = None
+) -> str:
+    """The exact writer prompt live generation and the offline evaluation both send.
+
+    Today's date reaches the writer through the per-turn clock context that
+    ``ContextBuilder.build_messages`` appends; it is not repeated here.
+    """
     transcript = _render_participation_transcript(context)
+    note = (_PARTICIPATION_HUMOR_NOTE if contribution_type in {"light_humor", "cold_joke"}
+            else _PARTICIPATION_DRAFT_NOTE)
     return (
         f"{_PARTICIPATION_DRAFT_RULES}\n\n"
         f"{transcript}\n\n"
-        f"{_PARTICIPATION_DRAFT_NOTE.format(purpose=purpose)}"
+        f"{note.format(purpose=purpose)}"
     )
 
 
@@ -4168,7 +4185,9 @@ class LLMResponder(ResponderPort):
         it is an internal note rather than a request from the chat.
         """
         route_channel, route_chat_id = self._route_for_event(event)
-        prompt = build_participation_draft_prompt(context, purpose)
+        prompt = build_participation_draft_prompt(
+            context, purpose, contribution_type=str(context.get("contribution_type") or "")
+        )
         metadata = self._metadata_for_event(event)
         persona_text = self._reception_persona(
             decision.persona_text, route_channel, route_chat_id

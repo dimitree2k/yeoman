@@ -129,6 +129,8 @@ class EffectivePolicy:
     reply_budget: dict[str, Any]
     spontaneity_enabled: bool
     spontaneity_profile: str
+    spontaneity_evening_reserve: int | None
+    spontaneity_evening_starts_at: str | None
     spontaneity_daily_cap: int | None
     spontaneity_allowed_actions: list[str] | None
     spontaneity_preview: str | None
@@ -302,6 +304,8 @@ class _CompiledPolicy:
     reply_budget: dict[str, Any]
     spontaneity_enabled: bool
     spontaneity_profile: str
+    spontaneity_evening_reserve: int | None
+    spontaneity_evening_starts_at: str | None
     spontaneity_daily_cap: int | None
     spontaneity_allowed_actions: tuple[str, ...] | None
     spontaneity_preview: str | None
@@ -416,6 +420,8 @@ class PolicyEngine:
             reply_budget=resolved.reply_budget.model_dump(by_alias=False),
             spontaneity_enabled=bool(resolved.spontaneity.enabled),
             spontaneity_profile=str(resolved.spontaneity.profile),
+            spontaneity_evening_reserve=resolved.spontaneity.evening_reserve,
+            spontaneity_evening_starts_at=resolved.spontaneity.evening_starts_at,
             spontaneity_daily_cap=resolved.spontaneity.daily_cap,
             spontaneity_allowed_actions=(
                 tuple(str(action) for action in resolved.spontaneity.allowed_actions)
@@ -650,6 +656,8 @@ class PolicyEngine:
             reply_budget=dict(resolved.reply_budget),
             spontaneity_enabled=resolved.spontaneity_enabled,
             spontaneity_profile=resolved.spontaneity_profile,
+            spontaneity_evening_reserve=resolved.spontaneity_evening_reserve,
+            spontaneity_evening_starts_at=resolved.spontaneity_evening_starts_at,
             spontaneity_daily_cap=resolved.spontaneity_daily_cap,
             spontaneity_allowed_actions=(
                 list(resolved.spontaneity_allowed_actions)

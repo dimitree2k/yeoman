@@ -131,13 +131,21 @@ JUDGE_SYSTEM_PROMPT = (
     '  "anchor_message_id": "<delivered Arvid message id or null>",\n'
     '  "target_message_id": "<exact inbound message id or null>",\n'
     '  "contribution_type": "<allowed action type or null>",\n'
-    '  "purpose": "<internal instruction for the writer, max 240 characters>",\n'
+    '  "purpose": "<max 240 characters; humor: subject only, never punchline, wording or factual/temporal premise>",\n'
     '  "emoji": "<exactly one allowed emoji or null>",\n'
     '  "closes_exchange": true | false,\n'
     '  "verification": "none" | "needed",\n'
     '  "check_claim": "<single concrete claim to verify, max 240 characters; empty for none>"\n'
     "}\n"
     "Rules:\n"
+    "- For light_humor and cold_joke, purpose names only the subject or detail worth "
+    "riffing on; never a punchline, a wording, or a factual or temporal premise (such as "
+    "'this is outdated' or 'the math only works if ...'). The writer owns the joke.\n"
+    "- Explaining a meme, joke, image or post (its meaning, how it works, why it is "
+    "funny) adds no value: choose react or silence. observation must add a fact the "
+    "post does not contain.\n"
+    "- If Arvid already commented on the same subject or the same post within the last "
+    "60 minutes (his lines show their age), choose react or silence.\n"
     "- Your world knowledge may be many months out of date. You know what a message "
     "claims, not whether it is true. Recent or changing facts (people alive/dead, "
     "prices, listings, launches, laws, announcements, or what a link/article says) "
@@ -390,14 +398,14 @@ CONTRIBUTION_TYPE_DEFINITIONS: dict[str, str] = {
     "about the members that the current message makes relevant.",
     "correct_error": "a factual error in the chat that matters, with the right fact.",
     "share_opinion": "a view of Arvid's own that differs from or sharpens what was said.",
-    "light_humor": "a joke with its own punchline that nobody in the chat made; never the "
+    "light_humor": "a joke whose punchline the writer invents; purpose names only the subject, never a punchline or premise. Never the "
     "speaker's point or the headline retold with irony. When the message itself is "
     "already the joke, there is nothing to add. Friendly teasing of a member who just "
     "admitted their own mistake, mishap or embarrassing moment counts as its own "
     "punchline: name their specific mishap in a few words, never anything serious "
     "such as health, money trouble or grief.",
     "cold_joke": "a deliberately dry or deadpan joke with its own punchline, under the "
-    "same rule as light_humor.",
+    "same rule as light_humor; purpose names only the subject, never a punchline or premise.",
     "observation": "a concrete fact, number or connection the chat has not mentioned.",
     "contrarian": "a reasoned counterpoint to what the chat agrees on.",
 }
@@ -1213,6 +1221,13 @@ class _JudgeContext:
                 evidence.add(event_id)
                 message_ids.add(event_id)
             sender = "Arvid" if item.get("from_arvid") else str(item.get("sender") or item.get("speaker") or "?").strip() or "?"
+            if item.get("from_arvid"):
+                from yeoman_gateway.processing.participation_context import _row_timestamp_ms
+
+                sent_ms = _row_timestamp_ms(item)
+                now_ms = context.get("now_ms") or context.get("opportunity_time_ms")
+                if sent_ms is not None and isinstance(now_ms, (int, float)) and now_ms > 0:
+                    sender += f", {max(0, (int(now_ms) - sent_ms) // 60_000)} min ago"
             body = render_participation_body(item) or "[no text]"
             if has_current_source_ids and event_id not in current_source_ids:
                 body = _judge_context_text(body)

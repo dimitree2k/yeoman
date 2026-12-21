@@ -5,6 +5,7 @@ Synthetic chats and synthetic participants only. Nothing here talks to a provide
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -785,6 +786,7 @@ async def test_current_own_messages_are_evidence_once_in_time_order(tmp_path: Pa
     for rendered in (_render_participation_transcript(context), _JudgeContext.from_mapping(context).rendered):
         assert rendered.count("My direct reply") == 1
         assert rendered.count("Another direct reply") == 1
-        assert "Arvid: My direct reply" in rendered
-        assert "Arvid: Another direct reply" in rendered
+        # The judge view adds the age of Arvid's own lines ("Arvid, 1 min ago: ...").
+        assert re.search(r"Arvid(, \d+ min ago)?: My direct reply", rendered)
+        assert re.search(r"Arvid(, \d+ min ago)?: Another direct reply", rendered)
         assert rendered.index("Opening question") < rendered.index("My direct reply") < rendered.index("Another direct reply") < rendered.index("New caption")

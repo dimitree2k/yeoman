@@ -361,6 +361,7 @@ class ParticipationContextBuilder:
             "chat_id": opportunity.chat_id,
             "opportunity_id": opportunity.opportunity_id,
             "opportunity_time_ms": opportunity.created_at_ms,
+            "now_ms": moment,
             "trigger": opportunity.trigger,
             "lane": opportunity.lane,
             "messages": messages,

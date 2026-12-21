@@ -1275,6 +1275,8 @@ def _build_participation_runtime(
             ),
             "spontaneity_enabled": bool(effective.spontaneity_enabled),
             "spontaneity_daily_cap": max(0, int(daily_cap or 0)),
+            "spontaneity_evening_reserve": effective.spontaneity_evening_reserve or 0,
+            "spontaneity_evening_starts_at": effective.spontaneity_evening_starts_at or "18:00",
             "spontaneity_allowed_actions": tuple(
                 sorted(str(item) for item in allowed_contribution_types)
             ),
@@ -1405,6 +1407,7 @@ def _build_participation_runtime(
             approval_tools=approval_tools,
             writer_profile=writer_profile,
             policy_adapter=policy_adapter,
+            consistency=_build_participation_consistency(config),
         )
         if writer_profile
         else None
@@ -1493,6 +1496,19 @@ def _build_participation_runtime(
     return offer_runtime, scheduler, (decision_runtime, None)
 
 
+def _build_participation_consistency(config: Any) -> Any:
+    from yeoman_gateway.processing.model_route import RouteClient, resolve_route_key
+    from yeoman_gateway.processing.participation_consistency import ParticipationConsistency
+
+    # Resolve lazily: a broken check route drops comments, never disables participation.
+    class Client:
+        async def chat(self, *args: Any, **kwargs: Any) -> str:
+            route = resolve_route_key(config, "participation.consistency", "participation.judge")
+            return await RouteClient(config=config, route_key=route).chat(*args, **kwargs)
+
+    return ParticipationConsistency(client=Client())
+
+
 class _ParticipationSubmission:
     """Adapter from a selected comment to the draft-only generator and effect path."""
 
@@ -1503,9 +1519,11 @@ class _ParticipationSubmission:
         writer_profile: str,
         approval_tools: object | None = None,
         policy_adapter: object | None = None,
+        consistency: Any = None,
     ) -> None:
         self._responder = responder
         self._writer_profile = str(writer_profile)
+        self._consistency = consistency
         self._approval_tools = approval_tools
         self._policy_adapter = policy_adapter
 
@@ -1562,7 +1580,8 @@ class _ParticipationSubmission:
             ),
         )
         original_context = context if isinstance(context, dict) else None
-        writer_context = dict(context or {})
+        writer_context = dict(context) if isinstance(context, dict) else {}
+        writer_context["contribution_type"] = getattr(decision, "contribution_type", "")
         writer_context["target_message_id"] = getattr(
             decision, "target_message_id", None
         )
@@ -1573,6 +1592,13 @@ class _ParticipationSubmission:
             context=writer_context,
             model_profile=self._writer_profile,
         )
+        if (draft and getattr(decision, "intent", "") != "direct"
+                and getattr(decision, "contribution_type", "") in {"light_humor", "cold_joke", "observation"}):
+            if self._consistency is None:
+                logger.warning("participation_consistency outcome=error")
+                return ""
+            if not await self._consistency.check(context=writer_context, draft=draft):
+                return ""
         if original_context is not None:
             for key in (
                 "writer_dropped_entry_ids",
