@@ -1373,39 +1373,28 @@ def _build_participation_runtime(
             engine=policy_engine, channel=channel, chat_id=chat_id, sender=sender
         )
 
-    writer_profile = ""
-    try:
-        resolved_writer = ModelRouter(config.models).resolve_primary("participation.writer")
-        writer_model = str(resolved_writer.model or "").strip()
-        if not writer_model:
-            raise ValueError("writer model is empty")
-        writer_provider = str(resolved_writer.provider or "").strip()
-        if not writer_provider:
-            raise ValueError("writer provider is empty")
-        if config.get_provider(
-            writer_model, provider_name=writer_provider
-        ) is None:
-            raise ValueError("writer provider is unavailable")
-        ProviderFactory(config=config).create_chat_provider(
-            writer_model, writer_provider
-        )
-        writer_profile = resolved_writer.profile_name
-        logger.info(
-            "participation writer ready route={} profile={} provider={} model={}",
-            resolved_writer.route_key,
-            resolved_writer.profile_name,
-            writer_provider,
-            writer_model,
-        )
-    except Exception:  # noqa: BLE001 - unavailable writer removes only comments
+    writer_profile = _ready_writer_profile(config, "participation.writer")
+    if not writer_profile:
         logger.warning(
             "participation writer unavailable route=participation.writer category=writer_unavailable"
+        )
+    # Jokes may use their own writer model; without that route they use the main writer.
+    humor_writer_profile = (
+        _ready_writer_profile(config, HUMOR_WRITER_ROUTE)
+        if HUMOR_WRITER_ROUTE in config.models.routes
+        else ""
+    )
+    if HUMOR_WRITER_ROUTE in config.models.routes and not humor_writer_profile:
+        logger.warning(
+            "participation humor writer unavailable route={} fallback=participation.writer",
+            HUMOR_WRITER_ROUTE,
         )
     submission = (
         _ParticipationSubmission(
             responder=responder,
             approval_tools=approval_tools,
             writer_profile=writer_profile,
+            humor_writer_profile=humor_writer_profile,
             policy_adapter=policy_adapter,
             consistency=_build_participation_consistency(config),
         )
@@ -1496,6 +1485,31 @@ def _build_participation_runtime(
     return offer_runtime, scheduler, (decision_runtime, None)
 
 
+#: Optional route for the writer of joke comments (light_humor, cold_joke).
+HUMOR_WRITER_ROUTE = "participation.writer_humor"
+HUMOR_CONTRIBUTION_TYPES = frozenset({"light_humor", "cold_joke"})
+
+
+def _ready_writer_profile(config: Any, route: str) -> str:
+    """The profile name of a usable writer route, or ``""`` when it cannot write."""
+    try:
+        resolved = ModelRouter(config.models).resolve_primary(route)
+        model = str(resolved.model or "").strip()
+        provider = str(resolved.provider or "").strip()
+        if not model or not provider:
+            raise ValueError("writer model or provider is empty")
+        if config.get_provider(model, provider_name=provider) is None:
+            raise ValueError("writer provider is unavailable")
+        ProviderFactory(config=config).create_chat_provider(model, provider)
+    except Exception:  # noqa: BLE001 - an unusable writer removes only its comments
+        return ""
+    logger.info(
+        "participation writer ready route={} profile={} provider={} model={}",
+        resolved.route_key, resolved.profile_name, provider, model,
+    )
+    return str(resolved.profile_name)
+
+
 def _build_participation_consistency(config: Any) -> Any:
     from yeoman_gateway.processing.model_route import RouteClient, resolve_route_key
     from yeoman_gateway.processing.participation_consistency import ParticipationConsistency
@@ -1518,11 +1532,13 @@ class _ParticipationSubmission:
         responder: object | None,
         writer_profile: str,
         approval_tools: object | None = None,
+        humor_writer_profile: str = "",
         policy_adapter: object | None = None,
         consistency: Any = None,
     ) -> None:
         self._responder = responder
         self._writer_profile = str(writer_profile)
+        self._humor_writer_profile = str(humor_writer_profile or "")
         self._consistency = consistency
         self._approval_tools = approval_tools
         self._policy_adapter = policy_adapter
@@ -1590,7 +1606,12 @@ class _ParticipationSubmission:
             policy_decision,
             purpose=str(getattr(decision, "purpose", "") or ""),
             context=writer_context,
-            model_profile=self._writer_profile,
+            model_profile=(
+                self._humor_writer_profile
+                if self._humor_writer_profile
+                and getattr(decision, "contribution_type", "") in HUMOR_CONTRIBUTION_TYPES
+                else self._writer_profile
+            ),
         )
         if (draft and getattr(decision, "intent", "") != "direct"
                 and getattr(decision, "contribution_type", "") in {"light_humor", "cold_joke", "observation"}):
