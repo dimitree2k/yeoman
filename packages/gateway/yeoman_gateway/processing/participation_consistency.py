@@ -46,15 +46,29 @@ class ParticipationConsistency:
                 {"role": "system", "content": CONSISTENCY_PROMPT + "\n" + ContextBuilder._build_temporal_grounding()},
                 {"role": "user", "content": wrap_external_content("participation", data)},
             ], max_tokens=256, response_format=CONSISTENCY_FORMAT)
-            result = json.loads(raw)
-            if (not isinstance(result, dict) or set(result) != {"consistent", "problem"}
-                    or type(result["consistent"]) is not bool
-                    or not isinstance(result["problem"], str) or len(result["problem"]) > 160):
-                raise ValueError("invalid consistency response")
+            result = _parse_verdict(raw)
             logger.info("participation_consistency outcome={} problem={}",
-                        "passed" if result["consistent"] else "rejected",
-                        result["problem"].replace("\n", " "))
-            return result["consistent"]
-        except Exception:
-            logger.warning("participation_consistency outcome=error")
+                        "passed" if result[0] else "rejected", result[1])
+            return result[0]
+        except Exception as exc:
+            logger.warning("participation_consistency outcome=error error_type={}", type(exc).__name__)
             return False
+
+
+def _parse_verdict(raw: str) -> tuple[bool, str]:
+    """``(consistent, problem)`` from the model's JSON; a bad verdict raises.
+
+    Routes without a strict schema wrap JSON in fences or overrun the problem length.
+    Neither makes the verdict unclear, so the object is located and the problem cut;
+    only a missing or non-boolean ``consistent`` is an error (and drops the comment).
+    """
+    text = str(raw or "")
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("no JSON object")
+    result = json.loads(text[start:end + 1])
+    if not isinstance(result, dict) or type(result.get("consistent")) is not bool:
+        raise ValueError("invalid consistency response")
+    problem = result.get("problem")
+    problem = " ".join(problem.split())[:160] if isinstance(problem, str) else ""
+    return result["consistent"], problem

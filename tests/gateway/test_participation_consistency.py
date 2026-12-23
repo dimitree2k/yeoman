@@ -17,7 +17,8 @@ from yeoman_gateway.processing.participation_runtime import _evening_capacity
     ({'consistent': True, 'problem': ''}, True),
     ({'consistent': False, 'problem': 'retells the image'}, False),
     ({'consistent': 'true', 'problem': ''}, False),
-    ({'consistent': True, 'problem': 'x' * 161}, False),
+    ({'consistent': True, 'problem': 'x' * 161}, True),
+    ({'problem': 'missing verdict'}, False),
     ('invalid', False),
 ])
 async def test_consistency(reply, expected):
@@ -26,6 +27,14 @@ async def test_consistency(reply, expected):
     assert await checker.check(context={'target_message_id': 't', 'messages': [
         {'message_id': 't', 'text': 'fixture', 'media_summary': 'image fixture'}]}, draft='joke') is expected
     assert '[CURRENT]' in client.chat.call_args.args[0][1]['content']
+
+
+async def test_fenced_reply_is_parsed():
+    client = SimpleNamespace(chat=AsyncMock(return_value='```json\n{"consistent": false, "problem": "wrong year"}\n```'))
+    checker = ParticipationConsistency(client=client)
+    assert not await checker.check(context={'target_message_id': 't', 'messages': [{'message_id': 't', 'text': 'x'}]}, draft='x')
+    client.chat.return_value = '```json\n{"consistent": true, "problem": ""}\n```'
+    assert await checker.check(context={'target_message_id': 't', 'messages': [{'message_id': 't', 'text': 'x'}]}, draft='x')
 
 
 async def test_error_fails_closed():
@@ -120,3 +129,28 @@ def test_evening_policy_reaches_snapshot():
     effective = engine.resolve_policy('whatsapp', 'fixture@g.us')
     assert effective.spontaneity_evening_reserve == 1
     assert effective.spontaneity_evening_starts_at == '19:30'
+
+
+@pytest.mark.parametrize('kind,humor_profile,expected', [
+    ('light_humor', 'humor', 'humor'), ('cold_joke', 'humor', 'humor'),
+    ('observation', 'humor', 'main'), ('answer_open_question', 'humor', 'main'),
+    ('light_humor', '', 'main'),
+])
+async def test_humor_writer_profile_by_type(kind, humor_profile, expected):
+    from yeoman_gateway.app.bootstrap import _ParticipationSubmission
+    responder = SimpleNamespace(generate_participation_draft=AsyncMock(return_value='fixture draft'))
+    submission = _ParticipationSubmission(
+        responder=responder, writer_profile='main', humor_writer_profile=humor_profile,
+        consistency=SimpleNamespace(check=AsyncMock(return_value=True)))
+    await submission.generate_draft(
+        opportunity=SimpleNamespace(channel='whatsapp', chat_id='fixture@g.us'),
+        decision=SimpleNamespace(contribution_type=kind, intent='initiate', purpose='subject', target_message_id='t'),
+        context={'messages': [{'message_id': 't', 'text': 'fixture'}]},
+    )
+    assert responder.generate_participation_draft.call_args.kwargs['model_profile'] == expected
+
+
+def test_ready_writer_profile_unknown_route_is_empty():
+    from yeoman_gateway.app.bootstrap import _ready_writer_profile
+    config = SimpleNamespace(models=SimpleNamespace(routes={}, profiles={}))
+    assert _ready_writer_profile(config, 'participation.writer_humor') == ''

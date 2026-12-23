@@ -219,7 +219,8 @@ async def test_image_prompt_asks_for_the_point_and_quotes_the_caption(tmp_path: 
 def test_image_prompt_caps_long_captions() -> None:
     from yeoman_gateway.media.vision import CAPTION_MAX_CHARS, PROMPT, image_prompt
 
-    assert image_prompt(None) == image_prompt("   ") == PROMPT
+    assert image_prompt(None) == image_prompt("   ")
+    assert image_prompt(None).startswith(PROMPT)
     assert image_prompt("x" * 5000).count("x") <= CAPTION_MAX_CHARS + PROMPT.count("x")
 
 
@@ -232,3 +233,15 @@ def test_vision_caption_drops_bridge_placeholders() -> None:
     assert _vision_caption("El Vanse") == "El Vanse"
     assert _vision_caption("[Image] Kodak macht wieder microfilm") == "Kodak macht wieder microfilm"
     assert _vision_caption("[Image] hi\n[image_description] old text") == "hi"
+
+
+def test_image_prompt_carries_today() -> None:
+    """A describer must not assume its own cutoff year (a 2026 plaque in 2026 is current)."""
+    from datetime import datetime
+
+    from yeoman_gateway.media.vision import date_line, image_prompt
+
+    today = datetime.now().astimezone().date().isoformat()
+    assert f"Today is {today}." in image_prompt(None)
+    assert f"Today is {today}." in image_prompt("caption")
+    assert date_line(datetime(2026, 12, 20, 12, 0)).startswith("Today is 2026-12-20.")
