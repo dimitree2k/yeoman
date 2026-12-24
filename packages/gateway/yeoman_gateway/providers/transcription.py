@@ -1,5 +1,6 @@
 """Voice transcription providers."""
 
+import asyncio
 import base64
 import os
 import shutil
@@ -9,6 +10,53 @@ from pathlib import Path
 
 import httpx
 from loguru import logger
+
+# Both AMR-NB ("#!AMR\n") and AMR-WB ("#!AMR-WB\n") files start with this marker.
+_AMR_MARKER = b"#!AMR"
+
+
+def _is_amr(path: Path) -> bool:
+    """Check the content: the WhatsApp bridge names AMR recordings ``.ogg``."""
+    with open(path, "rb") as f:
+        return f.read(len(_AMR_MARKER)) == _AMR_MARKER
+
+
+def _convert_audio_to_wav(path: Path, timeout_seconds: float) -> bytes | None:
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return None
+
+    fd, tmp_name = tempfile.mkstemp(prefix="yeoman-asr-", suffix=".wav")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        result = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                str(path),
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                str(tmp_path),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=max(5, int(timeout_seconds)),
+        )
+        if result.returncode != 0:
+            return None
+        return tmp_path.read_bytes()
+    except Exception:
+        return None
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 class GroqTranscriptionProvider:
@@ -50,10 +98,18 @@ class GroqTranscriptionProvider:
             return ""
 
         try:
+            wav: bytes | None = None
+            if _is_amr(path):
+                # Groq rejects AMR with 400.
+                wav = await asyncio.to_thread(_convert_audio_to_wav, path, self.timeout_seconds)
+                if wav is None:
+                    logger.error("Groq transcription skipped: AMR audio could not be converted")
+                    return ""
+
             async with httpx.AsyncClient() as client:
                 with open(path, "rb") as f:
                     files = {
-                        "file": (path.name, f),
+                        "file": (path.name, f) if wav is None else (f"{path.stem}.wav", wav),
                         "model": (None, self.model),
                     }
                     headers = {
@@ -209,7 +265,7 @@ class OpenAITranscriptionProvider:
             except OSError:
                 return suffix, b""
 
-        converted = self._convert_audio_to_wav(path)
+        converted = _convert_audio_to_wav(path, self.timeout_seconds)
         if converted:
             return "wav", converted
 
@@ -218,43 +274,6 @@ class OpenAITranscriptionProvider:
         except OSError:
             return suffix or "wav", b""
         return suffix or "wav", fallback
-
-    def _convert_audio_to_wav(self, path: Path) -> bytes | None:
-        ffmpeg_bin = shutil.which("ffmpeg")
-        if not ffmpeg_bin:
-            return None
-
-        fd, tmp_name = tempfile.mkstemp(prefix="yeoman-asr-", suffix=".wav")
-        os.close(fd)
-        tmp_path = Path(tmp_name)
-        try:
-            result = subprocess.run(
-                [
-                    ffmpeg_bin,
-                    "-y",
-                    "-i",
-                    str(path),
-                    "-ac",
-                    "1",
-                    "-ar",
-                    "16000",
-                    str(tmp_path),
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                check=False,
-                timeout=max(5, int(self.timeout_seconds)),
-            )
-            if result.returncode != 0:
-                return None
-            return tmp_path.read_bytes()
-        except Exception:
-            return None
-        finally:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
 
     @staticmethod
     def _extract_chat_content(payload: dict) -> str:
