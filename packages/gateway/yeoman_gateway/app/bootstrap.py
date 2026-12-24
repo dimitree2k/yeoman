@@ -3657,7 +3657,9 @@ def build_gateway_runtime(
             chat_id=chat_id,
             text=content,
             session_key=f"whatsapp:{source_chat_id}",
-            principal=principal,
+            # /voice is an owner admin command with no conversation turn behind it: the
+            # effect goes out as the admin service, like other admin sends.
+            principal=SERVICE_PRINCIPALS["admin"],
             is_owner=True,
             voice="71c095ed4c03459fb98500db63b88fbe",
         )
@@ -4079,7 +4081,15 @@ def build_gateway_runtime(
             else:
                 args["chat_id"] = chat_target
 
-            result = await responder.tools.execute("send_voice", args)
+            from yeoman_gateway.processing.dispatch import CURRENT_PRINCIPAL
+
+            # A scheduled voice note has no conversation turn: it is sent as the cron
+            # service, the same principal as scheduled text deliveries.
+            principal_token = CURRENT_PRINCIPAL.set(SERVICE_PRINCIPALS["cron"])
+            try:
+                result = await responder.tools.execute("send_voice", args)
+            finally:
+                CURRENT_PRINCIPAL.reset(principal_token)
             if str(result).startswith("Error:"):
                 raise RuntimeError(str(result))
             _remember_voice_phrase(job, content)
