@@ -67,6 +67,75 @@ def _load_dotenv() -> None:
         pass
 
 
+def set_dotenv_value(key: str, value: str) -> Path:
+    """Write ``key=value`` into ~/.yeoman/.env (owner-only) and os.environ.
+
+    Replaces an existing ``key=`` line in place or appends one; every other
+    line is kept byte for byte. The file is replaced atomically with 0600.
+    """
+    from yeoman_shared.utils.helpers import get_yeoman_home
+
+    env_file = get_yeoman_home() / ".env"
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        lines = env_file.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        lines = []
+    new_line = f"{key}={value}"
+    replaced = False
+    for index, line in enumerate(lines):
+        name, sep, _ = line.strip().partition("=")
+        if sep and name.strip().removeprefix("export ").strip() == key:
+            lines[index] = new_line
+            replaced = True
+    if not replaced:
+        lines.append(new_line)
+    fd, tmp_raw = tempfile.mkstemp(prefix=".env.tmp-", dir=str(env_file.parent), text=True)
+    tmp_path = Path(tmp_raw)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp_path, env_file)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    os.environ[key] = value
+    return env_file
+
+
+def _secret_env_bindings() -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
+    """Return every config secret field with the env vars that supply it.
+
+    Each entry is ``(snake_case field path, env var names in priority order)``.
+    The first non-empty env var wins. This one table drives both reading
+    (``_apply_env_overrides``) and writing (``_config_payload``), so a secret
+    loaded from the environment is never written back into config.json.
+    """
+    from yeoman_gateway.providers.registry import PROVIDERS
+
+    bindings: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
+        (("providers", spec.name, "api_key"), (spec.env_key,)) for spec in PROVIDERS if spec.env_key
+    ]
+    bindings += [
+        # ElevenLabs is not in PROVIDERS.
+        (("providers", "elevenlabs", "api_key"), ("ELEVENLABS_API_KEY",)),
+        (("channels", "telegram", "token"), ("TELEGRAM_BOT_TOKEN",)),
+        (("channels", "whatsapp", "bridge_token"), ("WHATSAPP_BRIDGE_TOKEN",)),
+        # Prefer Tavily; BRAVE_SEARCH_API_KEY stays as backward-compatible fallback.
+        (("tools", "web", "search", "tavily_api_key"), ("TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY")),
+    ]
+    return bindings
+
+
+def _env_secret(env_names: tuple[str, ...]) -> str:
+    for name in env_names:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
 def _apply_env_overrides(config: Config) -> Config:
     """Patch api_keys and tokens from environment variables.
 
@@ -74,44 +143,37 @@ def _apply_env_overrides(config: Config) -> Config:
     over values already present in config.json. This means the .env file
     is the canonical source for secrets; config.json can have empty keys.
     """
-    from yeoman_gateway.providers.registry import PROVIDERS
-
     from yeoman_shared.config.schema import ProviderConfig
 
-    # Provider API keys — iterate registry so every provider is covered
-    for spec in PROVIDERS:
-        if not spec.env_key:
+    for path, env_names in _secret_env_bindings():
+        env_val = _env_secret(env_names)
+        if not env_val:
             continue
-        provider = getattr(config.providers, spec.name, None)
-        if not isinstance(provider, ProviderConfig):
+        *parents, field = path
+        target: Any = config
+        for name in parents:
+            target = getattr(target, name, None)
+            if target is None:
+                break
+        if target is None:
             continue
-        env_val = os.environ.get(spec.env_key, "").strip()
-        if env_val:
-            provider.api_key = env_val
-
-    # ElevenLabs — not in PROVIDERS, handled separately
-    elevenlabs_key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
-    if elevenlabs_key:
-        config.providers.elevenlabs.api_key = elevenlabs_key
-
-    # Channel tokens
-    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    if tg_token:
-        config.channels.telegram.token = tg_token
-
-    wa_bridge_token = os.environ.get("WHATSAPP_BRIDGE_TOKEN", "").strip()
-    if wa_bridge_token:
-        config.channels.whatsapp.bridge_token = wa_bridge_token
-
-    # Tool API keys
-    # Prefer Tavily key; keep BRAVE_SEARCH_API_KEY as backward-compatible fallback.
-    search_key = os.environ.get("TAVILY_API_KEY", "").strip()
-    if not search_key:
-        search_key = os.environ.get("BRAVE_SEARCH_API_KEY", "").strip()
-    if search_key:
-        config.tools.web.search.tavily_api_key = search_key
-
+        if parents[0] == "providers" and not isinstance(target, ProviderConfig):
+            continue
+        setattr(target, field, env_val)
     return config
+
+
+def _blank_env_supplied_secrets(data: dict[str, Any]) -> None:
+    """Empty every secret field (snake_case dump) whose value the environment supplies."""
+    for path, env_names in _secret_env_bindings():
+        if not _env_secret(env_names):
+            continue
+        *parents, field = path
+        node: Any = data
+        for name in parents:
+            node = node.get(name) if isinstance(node, dict) else None
+        if isinstance(node, dict) and node.get(field):
+            node[field] = ""
 
 
 def load_config(config_path: Path | None = None) -> Config:
@@ -389,7 +451,11 @@ def _atomic_write_config(path: Path, config: Config) -> None:
 
 
 def _config_payload(config: Config) -> dict[str, Any]:
-    """Omit unset home paths so serialized defaults retain their provenance."""
+    """Build the JSON written to config.json.
+
+    Unset home paths are omitted so serialized defaults retain their provenance,
+    and secrets supplied by the environment are written as empty strings.
+    """
     data = config.model_dump()
     path_fields = (
         (config.channels.whatsapp, data["channels"]["whatsapp"], ("auth_dir",)),
@@ -412,6 +478,7 @@ def _config_payload(config: Config) -> dict[str, Any]:
         for field in fields:
             if field not in model.model_fields_set:
                 payload.pop(field, None)
+    _blank_env_supplied_secrets(data)
     return convert_to_camel(data)
 
 

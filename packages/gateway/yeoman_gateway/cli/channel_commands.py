@@ -292,7 +292,7 @@ def _get_bridge_dir() -> Path:
 
 
 def _ensure_whatsapp_bridge_token(config=None, *, quiet: bool = False) -> str:
-    """Ensure channels.whatsapp.bridgeToken exists, generating and saving if missing."""
+    """Ensure a bridge token exists, generating one into ~/.yeoman/.env if missing."""
     try:
         from yeoman_gateway.channels.whatsapp_runtime import WhatsAppRuntimeManager
 
@@ -304,7 +304,7 @@ def _ensure_whatsapp_bridge_token(config=None, *, quiet: bool = False) -> str:
 
 
 def _rotate_whatsapp_bridge_token(config=None) -> tuple[str, str]:
-    """Rotate channels.whatsapp.bridgeToken and persist it."""
+    """Rotate the bridge token and persist it in ~/.yeoman/.env."""
     try:
         from yeoman_gateway.channels.whatsapp_runtime import WhatsAppRuntimeManager
 
@@ -314,10 +314,10 @@ def _rotate_whatsapp_bridge_token(config=None) -> tuple[str, str]:
         console.print(f"[red]Failed to save rotated bridge token:[/red] {e}")
         raise typer.Exit(1)
 
-    from yeoman_shared.config.loader import get_config_path
+    from yeoman_shared.utils.helpers import get_yeoman_home
 
     console.print(
-        f"[green]✓[/green] Rotated channels.whatsapp.bridgeToken and saved to {get_config_path()}"
+        f"[green]✓[/green] Rotated WHATSAPP_BRIDGE_TOKEN and saved to {get_yeoman_home() / '.env'}"
     )
     return old_token, new_token
 
