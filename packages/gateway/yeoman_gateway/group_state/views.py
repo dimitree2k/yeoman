@@ -272,8 +272,8 @@ def _name_map(state: GroupState) -> dict[str, str]:
                 names[contact_id] = name
     presence = state.sections.get("presence")
     if presence is not None:
-        for field in ("active_120m", "active_30m"):
-            for row in _mappings(presence.data.get(field)):
+        for window in ("active_120m", "active_30m"):
+            for row in _mappings(presence.data.get(window)):
                 contact_id = str(row.get("contact_id") or "")
                 name = _clean_name(row.get("name"))
                 if contact_id and name:

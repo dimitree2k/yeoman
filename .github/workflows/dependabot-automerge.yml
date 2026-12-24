@@ -1,0 +1,59 @@
+name: Dependabot auto-merge
+
+# Merges Dependabot PRs that only contain minor/patch updates, after every other
+# check on the PR's head commit has passed. Major updates are left for a human.
+# The repo has no required status checks (direct pushes to main must keep working),
+# so this job waits for CI itself instead of relying on GitHub's auto-merge.
+
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+
+jobs:
+  automerge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Wait for CI, then merge
+        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          # CI jobs that must have run and passed before a merge.
+          REQUIRED: "conformance gold-and-disclosure"
+        run: |
+          for i in $(seq 1 50); do
+            runs=$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
+              --jq '[.check_runs[] | select(.name != "automerge") | {name, status, conclusion}]')
+            missing=""
+            for name in $REQUIRED; do
+              echo "$runs" | jq -e --arg n "$name" 'any(.[]; .name == $n)' >/dev/null || missing="$missing $name"
+            done
+            pending=$(echo "$runs" | jq '[.[] | select(.status != "completed")] | length')
+            failed=$(echo "$runs" | jq -r '[.[] | select(.status == "completed" and (.conclusion | IN("success","skipped","neutral") | not)) | .name] | join(" ")')
+            if [ -n "$failed" ]; then
+              echo "Not merging: failed checks: $failed"
+              exit 0
+            fi
+            if [ -z "$missing" ] && [ "$pending" = 0 ]; then
+              # The PR may have moved on since this run started.
+              head=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+              [ "$head" = "$SHA" ] || { echo "Head moved to $head; a newer run decides."; exit 0; }
+              gh pr merge "$PR" --repo "$REPO" --squash --match-head-commit "$SHA"
+              exit 0
+            fi
+            echo "Waiting (pending=$pending missing:${missing:- none})"
+            sleep 30
+          done
+          echo "CI did not finish in time; not merging."
