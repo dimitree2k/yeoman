@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import threading
 import time
 from types import SimpleNamespace
 
@@ -302,4 +303,48 @@ def test_snapshot_deadline_rolls_back_knowledge_writes(case, tmp_path, monkeypat
             asyncio.run(short_snapshot(worker, write_then_expire))
         assert store.scalar("SELECT value FROM knowledge_meta WHERE key='must_rollback'") is None
     finally:
+        store.close()
+
+
+def _hold_knowledge_lock(store, seconds):
+    held, release = threading.Event(), threading.Event()
+    def hold():
+        with store._lock:
+            held.set()
+            release.wait(seconds)
+    thread = threading.Thread(target=hold)
+    thread.start()
+    assert held.wait(5)
+    return thread, release
+
+
+def test_busy_knowledge_lock_waits_outside_history_then_runs(case, tmp_path):
+    store = KnowledgeStore(tmp_path / 'k.db')
+    worker, _ = worker_for(case, store)
+    thread, release = _hold_knowledge_lock(store, 0.3)
+    try:
+        # A briefly busy Knowledge lock must not skip the person for the night.
+        assert asyncio.run(short_snapshot(worker, lambda s: 'ran')) == 'ran'
+        assert not worker.projector.inside
+    finally:
+        release.set()
+        thread.join()
+        store.close()
+
+
+def test_knowledge_lock_busy_past_wait_budget_reports_reason(case, tmp_path, monkeypatch):
+    import yeoman_gateway.knowledge._consolidation_schedule as schedule
+    monkeypatch.setattr(schedule, 'KNOWLEDGE_BUSY_WAIT_SECONDS', 0.05)
+    store = KnowledgeStore(tmp_path / 'k.db')
+    worker, _ = worker_for(case, store)
+    calls = []
+    thread, release = _hold_knowledge_lock(store, 30)
+    try:
+        with pytest.raises(SnapshotOverrunError) as raised:
+            asyncio.run(short_snapshot(worker, calls.append))
+        assert raised.value.reason == 'knowledge_busy'
+        assert calls == []
+    finally:
+        release.set()
+        thread.join()
         store.close()
