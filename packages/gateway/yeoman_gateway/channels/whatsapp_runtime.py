@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from loguru import logger
-from yeoman_shared.config.loader import get_config_path, load_config, save_config
+from yeoman_shared.config.loader import load_config, set_dotenv_value
 from yeoman_shared.utils.helpers import set_bridge_message_reference_dir
 from yeoman_shared.utils.process import (
     is_bridge_process,
@@ -309,25 +309,16 @@ class WhatsAppRuntimeManager:
 
         token = uuid.uuid4().hex + uuid.uuid4().hex
         self.config.channels.whatsapp.bridge_token = token
-        save_config(self.config)
-        try:
-            get_config_path().chmod(0o600)
-        except OSError:
-            # Best effort; platform/permissions may disallow chmod.
-            pass
+        env_file = set_dotenv_value("WHATSAPP_BRIDGE_TOKEN", token)
         if not quiet:
-            logger.info(f"Generated channels.whatsapp.bridgeToken at {get_config_path()}")
+            logger.info(f"Generated WHATSAPP_BRIDGE_TOKEN in {env_file}")
         return token
 
     def rotate_bridge_token(self) -> tuple[str, str]:
         old_token = (self.config.channels.whatsapp.bridge_token or "").strip()
         new_token = uuid.uuid4().hex + uuid.uuid4().hex
         self.config.channels.whatsapp.bridge_token = new_token
-        save_config(self.config)
-        try:
-            get_config_path().chmod(0o600)
-        except OSError:
-            pass
+        set_dotenv_value("WHATSAPP_BRIDGE_TOKEN", new_token)
         return old_token, new_token
 
     def _find_bridge_pids(self, port: int) -> list[int]:
