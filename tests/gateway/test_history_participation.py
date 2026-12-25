@@ -160,3 +160,52 @@ def test_pre_dispatch_unreadable_history_proof_refuses_without_escaping():
     router = build_effect_router(config, adapter, store, MessageBus())
     check = router._gateway._executor._participation_pre_dispatch
     assert check(SimpleNamespace(admission_id='synthetic-admission')) == (False, 'knowledge_approval_revalidation_unavailable')
+
+
+async def test_continuation_judge_sees_names_and_quotes_from_history():
+    """The judge learns who wrote each line, whom it quoted, and who is writing now."""
+    from yeoman_gateway.history.context import history_turn
+    p = Projector()
+    for contact, name in (('c-ann', 'Ann'), ('c-ben', 'Ben')):
+        p.db.execute("INSERT INTO contacts VALUES (?, 'person', NULL, ?, 'confirmed', NULL, '[]')",
+                     (contact, name))
+    p.add('ben-1', text='We might be broke by spring')
+    p.add('ann-1', text='Did you send the loan request?')
+    p.add('bot', text='Asking nicely works wonders', direction='out')
+    p.db.execute("UPDATE messages SET sender_contact_id='c-ben' WHERE message_id='ben-1'")
+    p.db.execute("UPDATE messages SET sender_contact_id='c-ann', reply_to_native_id='ben-1'"
+                 " WHERE message_id='ann-1'")
+    p.db.execute("UPDATE messages SET reply_to_native_id='ann-1' WHERE message_id='bot'")
+    p.db.commit()
+
+    def observed(mid, principal, direction='in'):
+        return CanonicalEvent(event_id=f'ev-{mid}', event_key=mid, trace_id=mid, channel='whatsapp',
+                              chat_id='a@g.us', principal=principal, direction=direction,
+                              source_message_id=mid, payload={'text': 'journal'})
+    source = observed('ann-1', 'ann')
+    effect = SimpleNamespace(effect_id='effect', payload=TextPayload(text='draft', reply_to='ann-1'),
+                             origin='participation')
+    receipt = SimpleNamespace(provider_message_id='bot', confirmed_ms=1700000000001)
+    context = (observed('ben-1', 'ben'), source, observed('bot', 'arvid', 'out'))
+    store = SimpleNamespace(recent_reply_effects=lambda **kw: [effect], effect_transport_receipt=lambda _: receipt,
+        events_by_source_message=lambda _: [source], get_event_source_authority=lambda *a: None,
+        resolve_reference=lambda _: None, event_assignment=lambda _: None,
+        recent_context_events=lambda **kw: context)
+    judge = SimpleNamespace(choose=AsyncMock(return_value=None))
+    resolver = ContinuationResolver(store=store, threads=SimpleNamespace(
+        policy=SimpleNamespace(followup_window_ms=30000)), judge=judge)
+    event = CanonicalEvent(event_id='new', event_key='new', trace_id='new', channel='whatsapp',
+                           chat_id='a@g.us', principal='ann', payload={'text': 'your flat is bigger'})
+    async with history_turn(p):
+        assert await resolver.resolve(event, aliases=(), now_ms=1700000000002,
+                                      source_authorized=lambda _: True) is None
+    kwargs = judge.choose.await_args.kwargs
+    assert kwargs['anchors'][0]['asked'] is False
+    assert kwargs['context'] == [
+        {'speaker': 'Ben', 'text': 'We might be broke by spring'},
+        {'speaker': 'Ann', 'quotes': 'Ben', 'text': 'Did you send the loan request?'},
+        {'speaker': 'Arvid', 'quotes': 'Ann', 'text': 'Asking nicely works wonders'},
+    ]
+    # Without a resolvable contact the current sender keeps its principal.
+    assert kwargs['sender'] == 'ann'
+    p.close()

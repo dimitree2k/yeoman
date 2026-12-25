@@ -6,11 +6,21 @@ import pytest
 from yeoman_gateway.processing.continuation import ContinuationJudge, _quoted_someone_else_since
 
 
+def _verdict(anchor, addressee="arvid"):
+    import json
+    return json.dumps({"evidence": "x", "addressee": addressee, "anchor_message_id": anchor})
+
+
 @pytest.mark.parametrize(("output", "finish", "expected"), [
-    ('{"anchor_message_id":"bot-1"}', "stop", "bot-1"),
-    ('{"anchor_message_id":null}', "stop", None),
-    ('{"anchor_message_id":"other-chat"}', "stop", None),
-    ('{"anchor_message_id":"bot-1"}', "length", None),
+    (_verdict("bot-1"), "stop", "bot-1"),
+    (_verdict(None), "stop", None),
+    (_verdict("other-chat"), "stop", None),
+    (_verdict("bot-1"), "length", None),
+    # A message the judge says is for someone else, the group or nobody clear never continues.
+    (_verdict("bot-1", "someone_else"), "stop", None),
+    (_verdict("bot-1", "group"), "stop", None),
+    (_verdict("bot-1", "unclear"), "stop", None),
+    ('{"anchor_message_id":"bot-1"}', "stop", None),
     ('not json', "stop", None),
     ('[]', "stop", None),
 ])
@@ -22,6 +32,25 @@ async def test_judge_can_only_select_supplied_anchor(output, finish, expected):
     )
     assert result == expected
     assert client.chat_with_usage.call_args.kwargs["max_retries"] == 0
+
+
+async def test_judge_sees_sender_asked_flag_and_quotes():
+    import json
+    client = SimpleNamespace(chat_with_usage=AsyncMock(
+        return_value=SimpleNamespace(content=_verdict(None), finish_reason="stop")))
+    await ContinuationJudge(client=client).choose(
+        text="your flat is bigger", sender="ann",
+        anchors=[{"id": "bot-1", "asked": False, "bot": "Joke", "human": "Story"}],
+        context=[{"speaker": "ann", "quotes": "ben", "text": "Did you send the loan request?"}],
+    )
+    kwargs = client.chat_with_usage.call_args.kwargs
+    payload = json.loads(client.chat_with_usage.call_args.args[0][1]["content"])
+    assert payload["current_message"] == {"sender": "ann", "text": "your flat is bigger"}
+    assert payload["anchors"][0]["asked"] is False
+    assert payload["context"][0]["quotes"] == "ben"
+    schema = kwargs["response_format"]["json_schema"]["schema"]
+    assert schema["required"] == ["evidence", "addressee", "anchor_message_id"]
+    assert schema["properties"]["addressee"]["enum"] == ["arvid", "someone_else", "group", "unclear"]
 
 
 async def test_judge_timeout_is_not_continuity_but_cancellation_propagates():
