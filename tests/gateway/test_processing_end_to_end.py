@@ -488,12 +488,18 @@ async def test_participation_mention_and_free_answer_share_one_thread(runtime):
         ))
     first = await admit("sale", "Calculate the net sale proceeds after 15 years", True)
     assert first.outcome.value == "react"
+    # Arvid's unasked comment is marked as such, and the judge knows who is writing.
+    first_call = judge.choose.call_args_list[0].kwargs
+    assert [a["asked"] for a in first_call["anchors"]] == [False]
+    assert first_call["sender"]
     assert first.assignment.thread_id == runtime.store.resolve_reference("participation-bot")[0]
     assert first.assignment.thread_id == runtime.store.event_assignment("rent")[0]
     await _dispatch(runtime, message_id="sale", reply_to="sale", content="Tell me the loan amount.")
     runtime.store.close_turn(first.assignment.turn_id, now_ms=runtime.gate._clock())
     second = await admit("loan", "295k. 330k credit", False)
     assert second.outcome.value == "react"
+    asked = {a["id"]: a["asked"] for a in judge.choose.call_args_list[1].kwargs["anchors"]}
+    assert asked["PROVIDER-1"] is True
     assert second.assignment.thread_id == first.assignment.thread_id
     assert second.assignment.turn_id != first.assignment.turn_id
 
