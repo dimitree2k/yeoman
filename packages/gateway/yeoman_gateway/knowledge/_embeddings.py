@@ -44,6 +44,7 @@ class KnowledgeEmbedder:
         cfg = config.get_provider(profile.model, provider_name=profile.provider)
         if cfg is None:
             raise ValueError("embedding_provider_unavailable")
+        self.route = route
         self.model = profile.model
         self._requested_dimension = getattr(profile, "dimensions", None)
         self.dimension = self._requested_dimension or 1536
@@ -56,6 +57,7 @@ class KnowledgeEmbedder:
         if not 1 <= len(texts) <= 64:
             raise ValueError("embedding_batch_invalid")
         provider = self._provider
+        started = time.monotonic()
         kwargs: dict[str, Any] = dict(model=provider._resolve_model(self.model),
                                      input=[embedding_text(text) for text in texts],
                                      encoding_format="float", timeout=timeout)
@@ -67,6 +69,28 @@ class KnowledgeEmbedder:
                 kwargs[name] = value
         async with asyncio.timeout(timeout):
             response = await aembedding(**kwargs)
+        usage = getattr(response, "usage", None)
+        token_count = (
+            usage.get("prompt_tokens")
+            if isinstance(usage, dict)
+            else getattr(usage, "prompt_tokens", None)
+        )
+        if not isinstance(token_count, int) or isinstance(token_count, bool):
+            token_count = (
+                usage.get("total_tokens")
+                if isinstance(usage, dict)
+                else getattr(usage, "total_tokens", None)
+            )
+        if not isinstance(token_count, int) or isinstance(token_count, bool):
+            token_count = "-"
+        logger.info(
+            "embedding_call route={} model={} input_count={} tokens={} latency_ms={}",
+            self.route,
+            self.model,
+            len(texts),
+            token_count,
+            int((time.monotonic() - started) * 1000),
+        )
         data = response.data
         rows = sorted(data, key=lambda row: row["index"])
         if [row["index"] for row in rows] != list(range(len(texts))):

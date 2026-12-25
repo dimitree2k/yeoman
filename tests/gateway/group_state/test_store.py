@@ -246,6 +246,24 @@ def test_scrub_removes_items_from_current_and_snapshots(tmp_path) -> None:
         store.close()
 
 
+def test_fingerprint_freshness_is_bound_to_current_revision(tmp_path) -> None:
+    store = GroupStateStore(tmp_path / "group-state.db")
+    try:
+        state = store.merge_sections("whatsapp", "group-a@g.us", {"presence": _section("presence")}, updated_ms=100)
+        assert state is not None
+        store.record_rebuild_fingerprint("whatsapp", "group-a@g.us", (1, "baseline"), 100, state.revision)
+        assert store.verify_rebuild_fingerprint("whatsapp", "group-a@g.us", 200, state.revision)
+        assert store.freshness_ms("whatsapp", "group-a@g.us", state.revision) == 200
+
+        newer = store.merge_sections("whatsapp", "group-a@g.us", {"presence": _section("presence", revision=2)}, updated_ms=300)
+        assert newer is not None and newer.revision > state.revision
+        assert store.freshness_ms("whatsapp", "group-a@g.us", state.revision) is None
+        assert store.freshness_ms("whatsapp", "group-a@g.us", newer.revision) is None
+        assert not store.verify_rebuild_fingerprint("whatsapp", "group-a@g.us", 400, state.revision)
+    finally:
+        store.close()
+
+
 def test_scrub_leaves_runtime_sections(tmp_path) -> None:
     store = GroupStateStore(tmp_path / "group-state.db")
     try:

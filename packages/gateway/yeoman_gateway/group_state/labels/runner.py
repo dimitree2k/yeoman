@@ -21,6 +21,8 @@ from .parse import LabelParseError, ParsedLabels, parse_labels
 from .prompt import PROMPT_VERSION, LabelInput, build_label_input
 
 LABELS_SECTION = "conversation_labels"
+# Background label scheduling reads conversations and its persisted label section.
+CONSUMED_SECTION_KEYS = frozenset({"conversations", LABELS_SECTION})
 MAX_OUTPUT_TOKENS = 600
 TTL_MS = 24 * 60 * 60 * 1000
 MAX_ATTEMPTS = 2

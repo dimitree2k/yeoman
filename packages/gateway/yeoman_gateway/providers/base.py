@@ -62,6 +62,7 @@ class LLMProvider(ABC):
         response_format: dict[str, Any] | None = None,
         timeout_seconds: float | None = None,
         max_retries: int | None = None,
+        route: str | None = None,
     ) -> LLMResponse:
         """
         Send a chat completion request.
@@ -77,6 +78,7 @@ class LLMProvider(ABC):
             response_format: Optional structured-output contract.
             timeout_seconds: Optional per-call provider timeout.
             max_retries: Optional per-call provider retry count.
+            route: Optional capability route; route owners log the final result.
 
         Returns:
             LLMResponse with content and/or tool calls.

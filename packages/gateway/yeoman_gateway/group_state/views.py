@@ -545,6 +545,7 @@ def _render_view(
     people_names: Mapping[str, str] | None = None,
     past: Sequence[Item] = (),
     with_state: bool = True,
+    verified_ms: int | None = None,
 ) -> RenderedState:
     fallback, age_ms = _guard_state(
         state,
@@ -554,6 +555,7 @@ def _render_view(
         # Summaries outlive presence: a quiet chat's old state still names the right
         # current conversation to exclude, but a chat talking again needs a rebuild.
         quiet_stale_ok=not with_state,
+        verified_ms=verified_ms,
     )
     if fallback is not None or state is None:
         return RenderedState(
@@ -754,6 +756,7 @@ def render_reply_view(
     people_names: Mapping[str, str] | None = None,
     past: Sequence[Item] = (),
     with_state: bool = True,
+    verified_ms: int | None = None,
 ) -> RenderedState:
     """The reply-path block: what is happening now and in the replied-to conversation."""
     return _render_view(
@@ -769,6 +772,7 @@ def render_reply_view(
         people_names=people_names,
         past=past,
         with_state=with_state,
+        verified_ms=verified_ms,
     )
 
 
@@ -785,6 +789,7 @@ def render_writer_view(
     people_names: Mapping[str, str] | None = None,
     past: Sequence[Item] = (),
     with_state: bool = True,
+    verified_ms: int | None = None,
 ) -> RenderedState:
     """The writer-path block: the reply view plus Arvid's recent actions here."""
     return _render_view(
@@ -800,6 +805,7 @@ def render_writer_view(
         people_names=people_names,
         past=past,
         with_state=with_state,
+        verified_ms=verified_ms,
     )
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime
@@ -68,6 +69,7 @@ class GroupStateService:
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._last_rebuild: dict[tuple[str, str], int] = {}
         self._last_purge_check: dict[tuple[str, str], int] = {}
+        self._current_fingerprints: dict[tuple[str, str], tuple[Any, ...] | None] = {}
         self._last_full = int(clock_ms())
         self._task: asyncio.Task[None] | None = None
         self._label_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
@@ -113,14 +115,42 @@ class GroupStateService:
             existing = self._store.get(*key)
             sections: dict[str, Section] = {}
             remove: set[str] = set()
+            built_count = carried_count = 0
             now_ms = int(self._clock())
             chat_kind = getattr(classify(chat_id), "kind", "unknown")
+            contributors = self._registry.for_chat(key[0], chat_kind)
+            mapped_live_keys = self._live_section_keys(key[0], key[1], contributors)
+            live_keys = (
+                mapped_live_keys
+                if mapped_live_keys is not None
+                else frozenset(item.key for item in contributors)
+            )
+            shadow_age_ms = max(
+                1, int(getattr(self._settings, "shadow_rebuild_seconds", 3600))
+            ) * 1000
             #: Waiting for the history lease yields the loop; section builds do not.
             wait_ms = build_ms = 0
             slowest = ("-", 0)
+            build_fingerprint: tuple[Any, ...] | None = None
+            complete = True
             try:
                 async with history_turn(self._history_projector) as snapshot:
                     wait_ms = int((time.perf_counter() - started) * 1000)
+                    try:
+                        build_fingerprint = HistoryQueries(snapshot).chat_change_fingerprint(
+                            chat_id=key[1], channel=key[0],
+                            since_ms=self._fingerprint_window_start(now_ms, live_keys),
+                        )
+                        if mapped_live_keys is not None:
+                            build_fingerprint = (
+                                *build_fingerprint,
+                                self._fingerprint_window_start(now_ms, live_keys),
+                                tuple(sorted(live_keys)),
+                            )
+                        else:
+                            build_fingerprint = None
+                    except Exception:  # noqa: BLE001 - unknown fingerprints fail open
+                        build_fingerprint = None
                     ctx = BuildContext(
                         channel=key[0],
                         chat_id=key[1],
@@ -131,14 +161,24 @@ class GroupStateService:
                         consciousness=self._consciousness,
                         store=self._store,
                     )
-                    for contributor in self._registry.for_chat(key[0], chat_kind):
+                    for contributor in contributors:
                         previous = existing.sections.get(contributor.key) if existing else None
+                        if (
+                            contributor.key not in live_keys
+                            and previous is not None
+                            and now_ms - previous.produced_at_ms < shadow_age_ms
+                        ):
+                            sections[contributor.key] = previous
+                            carried_count += 1
+                            continue
                         section_started = time.perf_counter()
                         try:
                             sections[contributor.key] = await contributor.build(ctx)
+                            built_count += 1
                         except HistoryPaused:
                             raise
                         except Exception as exc:  # noqa: BLE001 - one section must not stop the rest
+                            complete = False
                             logger.warning(
                                 "group_state_section_failed key={} error_type={}",
                                 contributor.key,
@@ -146,6 +186,7 @@ class GroupStateService:
                             )
                             if previous is not None:
                                 sections[contributor.key] = previous
+                                carried_count += 1
                             else:
                                 remove.add(contributor.key)
                         section_ms = int((time.perf_counter() - section_started) * 1000)
@@ -186,14 +227,28 @@ class GroupStateService:
             store_ms = int((time.perf_counter() - store_started) * 1000)
             self._dirty.discard(key)
             self._last_rebuild[key] = now_ms
+            try:
+                if complete and build_fingerprint is not None:
+                    self._store.record_rebuild_fingerprint(
+                        key[0], key[1], build_fingerprint, now_ms, state.revision
+                    )
+                else:
+                    self._store.clear_rebuild_fingerprint(*key)
+            except Exception as exc:  # noqa: BLE001 - cache failure means future rebuilds
+                logger.warning(
+                    "group_state_fingerprint_write_failed chat={}:{} error_type={}",
+                    key[0], key[1], type(exc).__name__
+                )
             logger.info(
                 "group_state_updated chat={}:{} revision={} sections={} elapsed_ms={} "
-                "wait_ms={} build_ms={} store_ms={} slowest={}:{}",
+                "built={} carried={} wait_ms={} build_ms={} store_ms={} slowest={}:{}",
                 key[0],
                 key[1],
                 state.revision,
                 len(state.sections),
                 int((time.perf_counter() - started) * 1000),
+                built_count,
+                carried_count,
                 wait_ms,
                 build_ms,
                 store_ms,
@@ -202,14 +257,81 @@ class GroupStateService:
             )
             return state
 
+    def _fingerprint_window_start(self, baseline_ms: int, live_keys: frozenset[str]) -> int:
+        """Bound the fingerprint by the widest section currently read by consumers."""
+        hours = max(1, int(getattr(self._settings, "window_hours", 24)))
+        window_ms = hours * 3_600_000
+        if "people_activity" in live_keys:
+            days = max(1, int(getattr(self._settings, "people_window_days", 7)))
+            window_ms = max(window_ms, days * 86_400_000)
+        return baseline_ms - window_ms
+
+    def _live_section_keys(
+        self, channel: str, chat_id: str, contributors: tuple[Any, ...]
+    ) -> frozenset[str] | None:
+        """Section keys read by enabled runtime consumers for this chat.
+
+        Consumer mappings live beside their read paths. If a mapping cannot be
+        evaluated, fail open to rebuilding every registered section.
+        """
+        try:
+            from .view_reader import consumed_section_keys as view_section_keys
+
+            live: set[str] = set()
+            missing = object()
+            views = getattr(self._settings, "views", missing)
+            if views is missing or views is None:
+                raise ValueError("missing group-state views consumer settings")
+            for name in ("reply", "writer"):
+                config = getattr(views, name, missing)
+                if config is missing or config is None:
+                    raise ValueError("missing group-state view consumer settings")
+                if f"{channel}:{chat_id}" not in {
+                    str(entry).strip() for entry in getattr(config, "chats", ()) or ()
+                }:
+                    continue
+                keys = view_section_keys(config)
+                if keys is None:
+                    return frozenset(item.key for item in contributors)
+                live.update(keys)
+
+            labels = getattr(self._settings, "labels", missing)
+            if labels is missing or labels is None:
+                raise ValueError("missing group-state labels consumer settings")
+            label_mode = getattr(labels, "mode", missing)
+            if label_mode not in {"off", "on"}:
+                raise ValueError("unknown group-state labels mode")
+            if label_mode == "on":
+                from .labels import runner as label_runner
+
+                wanted = {str(entry).strip() for entry in getattr(labels, "chats", ()) or ()}
+                if f"{channel}:{chat_id}" in wanted:
+                    live.update(label_runner.CONSUMED_SECTION_KEYS)
+
+            summaries = getattr(self._settings, "summaries", missing)
+            if summaries is missing or summaries is None:
+                raise ValueError("missing group-state summaries consumer settings")
+            summary_mode = getattr(summaries, "mode", missing)
+            if summary_mode not in {"off", "build"}:
+                raise ValueError("unknown group-state summaries mode")
+            if summary_mode != "off":
+                from .summaries import runner as summary_runner
+
+                wanted = {str(entry).strip() for entry in getattr(summaries, "chats", ()) or ()}
+                if not wanted or f"{channel}:{chat_id}" in wanted:
+                    live.update(summary_runner.CONSUMED_SECTION_KEYS)
+            return frozenset(live)
+        except Exception:  # noqa: BLE001 - unknown consumers fail open
+            return None
+
     async def tick_once(self) -> None:
         """One scheduler pass; exposed for tests and deterministic callers."""
         now_ms = int(self._clock())
+        full = now_ms - self._last_full >= max(1, int(self._settings.rebuild_every_seconds)) * 1000
         # Invalidate before rebuilding: a rebuild must not re-add a deleted source's item.
         for channel, chat_id in self.managed_chats():
-            await self._invalidate_chat(channel, chat_id, now_ms)
+            await self._invalidate_chat(channel, chat_id, now_ms, fingerprint_check=full)
         min_interval_ms = max(1, int(self._settings.min_interval_seconds)) * 1000
-        full = now_ms - self._last_full >= max(1, int(self._settings.rebuild_every_seconds)) * 1000
         targets = self.managed_chats() if full else tuple(sorted(self._dirty))
         for channel, chat_id in targets:
             key = (channel, chat_id)
@@ -218,6 +340,44 @@ class GroupStateService:
             last = self._last_rebuild.get(key)
             if last is not None and now_ms - last < min_interval_ms:
                 continue
+            current = self._current_fingerprints.get(key)
+            idle_ms = max(1, int(getattr(self._settings, "idle_rebuild_seconds", 3600))) * 1000
+            try:
+                baseline = self._store.rebuild_fingerprint(channel, chat_id)
+                state = self._store.get(channel, chat_id)
+                if (
+                    key not in self._dirty
+                    and current is not None
+                    and baseline is not None
+                    and state is not None
+                    and baseline[3] == state.revision
+                    and json.dumps(current, separators=(",", ":"), ensure_ascii=False) == baseline[0]
+                    and now_ms - baseline[1] < idle_ms
+                ):
+                    chat_kind = getattr(classify(chat_id), "kind", "unknown")
+                    contributors = self._registry.for_chat(channel, chat_kind)
+                    mapped_live_keys = self._live_section_keys(channel, chat_id, contributors)
+                    live_keys = (
+                        mapped_live_keys
+                        if mapped_live_keys is not None
+                        else frozenset(item.key for item in contributors)
+                    )
+                    shadow_age_ms = max(
+                        1, int(getattr(self._settings, "shadow_rebuild_seconds", 3600))
+                    ) * 1000
+                    shadow_due = any(
+                        (section := state.sections.get(contributor.key)) is None
+                        or now_ms - section.produced_at_ms >= shadow_age_ms
+                        for contributor in contributors
+                        if contributor.key not in live_keys
+                    )
+                    if not shadow_due and self._store.verify_rebuild_fingerprint(
+                        channel, chat_id, now_ms, state.revision
+                    ):
+                        self._dirty.discard(key)
+                        continue
+            except Exception:  # noqa: BLE001 - cache read/write failure fails open
+                pass
             await self.rebuild(channel, chat_id)
         if full:
             self._last_full = now_ms
@@ -225,7 +385,9 @@ class GroupStateService:
         self._schedule_labels(now_ms)
         self._schedule_summaries(now_ms)
 
-    async def _invalidate_chat(self, channel: str, chat_id: str, now_ms: int) -> None:
+    async def _invalidate_chat(
+        self, channel: str, chat_id: str, now_ms: int, *, fingerprint_check: bool = False
+    ) -> None:
         """Drop derived items whose source message was deleted, edited or purged."""
         key = (str(channel), str(chat_id))
         cursor_ms, cursor_event = self._store.invalidation_cursor(*key)
@@ -233,12 +395,62 @@ class GroupStateService:
         last_check = self._last_purge_check.get(key)
         check_purge = last_check is None or now_ms - last_check >= purge_interval_ms
         sources: tuple[str, ...] = ()
+        chat_kind = getattr(classify(key[1]), "kind", "unknown")
+        contributors = self._registry.for_chat(key[0], chat_kind)
+        mapped_live_keys = self._live_section_keys(key[0], key[1], contributors)
+        fingerprint_live_keys = (
+            mapped_live_keys
+            if mapped_live_keys is not None
+            else frozenset(item.key for item in contributors)
+        )
+        try:
+            baseline = self._store.rebuild_fingerprint(*key)
+        except Exception:  # noqa: BLE001 - fingerprint metadata failure fails open
+            baseline = None
+        # Store the bound in the fingerprint too, so a changed live window cannot
+        # silently reuse a baseline built for another section configuration.
+        baseline_since_ms = None
+        if baseline is not None:
+            try:
+                stored_fingerprint = json.loads(baseline[0])
+                if len(stored_fingerprint) >= 5 and type(stored_fingerprint[3]) is int:
+                    baseline_since_ms = stored_fingerprint[3]
+            except (TypeError, ValueError, json.JSONDecodeError):
+                baseline_since_ms = None
+        desired_since_ms = self._fingerprint_window_start(
+            baseline[1] if baseline is not None else now_ms, fingerprint_live_keys
+        )
+        since_ms = (
+            baseline_since_ms
+            if baseline_since_ms is not None and baseline_since_ms == desired_since_ms
+            else desired_since_ms
+        )
+        baseline_bound_matches = baseline_since_ms is not None and baseline_since_ms == desired_since_ms
         if check_purge:
             # Snapshots too: an item that left the document can still sit in a snapshot.
             sources = tuple(sorted(self._store.item_sources(*key))[:PURGE_CHECK_LIMIT])
         try:
+            # Past reads stored summaries, not another unbounded message window.
+            # This event cursor and source/purge check scrub older summary sources
+            # before rebuild/verification decisions; a scrub changes the revision,
+            # preventing an old fingerprint baseline from authorizing a skip. Thus
+            # older past sources need not extend the live fingerprint's lower bound.
             async with history_turn(self._history_projector) as snapshot:
                 queries = HistoryQueries(snapshot)
+                if fingerprint_check:
+                    try:
+                        fingerprint = queries.chat_change_fingerprint(
+                            chat_id=key[1], channel=key[0], since_ms=since_ms
+                        )
+                        self._current_fingerprints[key] = (
+                            (*fingerprint, since_ms, tuple(sorted(mapped_live_keys)))
+                            if mapped_live_keys is not None and baseline_bound_matches
+                            else None
+                        )
+                    except Exception:  # noqa: BLE001 - unknown fingerprint fails open
+                        self._current_fingerprints[key] = None
+                else:
+                    self._current_fingerprints.pop(key, None)
                 events = queries.content_events_after(
                     chat_id=key[1],
                     after_ms=cursor_ms,
@@ -251,6 +463,7 @@ class GroupStateService:
                     source for source in sources if queries.content_fingerprint(source) is None
                 )
         except HistoryPaused as exc:
+            self._current_fingerprints[key] = None
             # Expected while history starts; the next tick retries from the same cursor.
             logger.debug(
                 "group_state_invalidation_skipped_paused chat={}:{} reason={}",
@@ -260,6 +473,7 @@ class GroupStateService:
             )
             return
         except Exception as exc:  # noqa: BLE001 - a tick failure must not stop the loop
+            self._current_fingerprints[key] = None
             logger.warning(
                 "group_state_invalidation_failed chat={}:{} error_type={}",
                 key[0],
@@ -446,17 +660,16 @@ class GroupStateService:
                 self._settings, "min_interval_seconds", 30
             )
             return
+        now_ms = int(self._clock())
         if outcome.outcome == "skipped_budget":
-            self._summary_retry_after[key] = int(self._clock()) + _interval_ms(
-                self._settings, "rebuild_every_seconds", 600
-            )
-            return
-        # Summaries are an on-demand derivation of the readable window. A short
-        # cooldown keeps a lull from opening history every five seconds; one run drains
-        # every pending ended conversation of that chat.
-        self._summary_retry_after[key] = int(self._clock()) + _interval_ms(
-            self._settings, "min_interval_seconds", 30
-        )
+            retry_ms = now_ms + _interval_ms(self._settings, "rebuild_every_seconds", 600)
+        else:
+            # Keep checking for history changes, while honoring earlier time-driven work.
+            retry_ms = now_ms + _interval_ms(self._settings, "min_interval_seconds", 30)
+        due_ms = getattr(outcome, "next_due_ms", None)
+        if type(due_ms) is int:
+            retry_ms = max(now_ms, min(retry_ms, due_ms))
+        self._summary_retry_after[key] = retry_ms
 
     def invalidate_source(self, channel: str, chat_id: str, message_id: str) -> int:
         """Synchronously drop items that depend on a deleted or edited message."""

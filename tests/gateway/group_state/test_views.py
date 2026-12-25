@@ -349,6 +349,41 @@ def test_view_stale_required_section_falls_back() -> None:
     assert rendered.age_ms == 901_000
 
 
+def test_verified_freshness_refreshes_reply_and_writer_without_revising_state() -> None:
+    chat_id = "group-a@g.us"
+    state = _state(
+        {
+            "presence": _section("presence", _presence(names=()), produced_at_ms=NOW - 901_000),
+            "budgets": _section("budgets", {}),
+            "arvid_actions": _section("arvid_actions", {"items": [], "counts_24h": {}}),
+            "conversations": _section("conversations", {"conversations": []}),
+            "commitments": _section("commitments", {"decisions": [], "polls": [], "reminders": []}),
+            "people_activity": _section("people_activity", {"people": []}),
+        },
+        chat_id=chat_id,
+        revision=7,
+        updated_ms=NOW - 901_000,
+    )
+    reader = _reader(chat_id=chat_id)
+    target = _target("synthetic-message")
+    original_document = state.to_json()
+
+    for renderer in (render_reply_view, render_writer_view):
+        stale = renderer(
+            state, reader=reader, target=target, now_ms=NOW, max_chars=2_000,
+            max_age_ms=900_000, lull_ms=LULL,
+        )
+        assert stale.fallback == "stale"
+        fresh = renderer(
+            state, reader=reader, target=target, now_ms=NOW, max_chars=2_000,
+            max_age_ms=900_000, lull_ms=LULL, verified_ms=NOW - 30_000,
+        )
+        assert fresh.fallback != "stale"
+        assert fresh.age_ms == 30_000
+        assert fresh.revision == 7
+        assert state.to_json() == original_document
+
+
 def test_view_reader_mismatch_and_dm_fall_back() -> None:
     state = _full_state()
 

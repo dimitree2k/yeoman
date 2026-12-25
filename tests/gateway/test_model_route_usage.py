@@ -108,6 +108,39 @@ async def test_chat_with_usage_returns_content_usage_and_model() -> None:
 
 
 @pytest.mark.asyncio
+async def test_completed_chat_logs_route_model_token_usage_and_latency() -> None:
+    records: list[str] = []
+    sink = logger.add(lambda message: records.append(message.record["message"]), level="INFO")
+    client = _client(
+        _Response("answer", {"prompt_tokens": 120, "cached_tokens": 40, "completion_tokens": 9})
+    )
+    try:
+        await client.chat_with_usage([{"role": "user", "content": "PRIVATE PROMPT"}], max_tokens=8)
+    finally:
+        logger.remove(sink)
+
+    assert len(records) == 1
+    assert records[0].startswith("model_call route=test.route model=openai/test-model ")
+    assert "prompt_tokens=120 cached_tokens=40 completion_tokens=9 latency_ms=" in records[0]
+    assert "PRIVATE" not in records[0]
+
+
+@pytest.mark.asyncio
+async def test_completed_chat_logs_missing_usage_as_dash() -> None:
+    records: list[str] = []
+    sink = logger.add(lambda message: records.append(message.record["message"]), level="INFO")
+    try:
+        await _client(_Response("answer")).chat_with_usage(
+            [{"role": "user", "content": "x"}], max_tokens=8
+        )
+    finally:
+        logger.remove(sink)
+
+    assert len(records) == 1
+    assert "prompt_tokens=- cached_tokens=- completion_tokens=- latency_ms=" in records[0]
+
+
+@pytest.mark.asyncio
 async def test_missing_usage_is_an_empty_mapping_and_chat_still_returns_text() -> None:
     client = _client(_Response("hallo"))
     reply = await client.chat_with_usage([{"role": "user", "content": "x"}], max_tokens=8)
@@ -185,6 +218,37 @@ async def test_fallback_used_after_primary_error() -> None:
     assert reply.fallback_used is True
     assert fallback_provider.calls[0]["model"] == "openai/fallback-model"
     assert fallback_provider.calls[0]["reasoning"] == {"effort": "low"}
+
+
+@pytest.mark.asyncio
+async def test_logs_each_returned_response_including_rejected_primary() -> None:
+    records: list[str] = []
+    sink = logger.add(lambda message: records.append(message.record["message"]), level="INFO")
+    fallback_provider = _Provider(
+        _Response("fallback answer", {"prompt_tokens": 30, "completion_tokens": 4})
+    )
+    client = _client(
+        _Response("", {"prompt_tokens": 20, "completion_tokens": 0}, "error"),
+        fallback_names=("fallback",),
+    )
+    client._resolve_fallback = lambda name: _RouteTarget(  # type: ignore[method-assign]
+        profile_name=name,
+        model="openai/fallback-model",
+        timeout_ms=0,
+        reasoning=None,
+        provider=fallback_provider,
+    )
+    try:
+        reply = await client.chat_with_usage([{"role": "user", "content": "x"}], max_tokens=8)
+    finally:
+        logger.remove(sink)
+
+    assert reply.model == "openai/fallback-model"
+    assert len(records) == 2
+    assert records[0].startswith("model_call route=test.route model=openai/test-model ")
+    assert "prompt_tokens=20 cached_tokens=- completion_tokens=0 latency_ms=" in records[0]
+    assert records[1].startswith("model_call route=test.route model=openai/fallback-model ")
+    assert "prompt_tokens=30 cached_tokens=- completion_tokens=4 latency_ms=" in records[1]
 
 
 @pytest.mark.asyncio
