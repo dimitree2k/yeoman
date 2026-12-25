@@ -19,8 +19,23 @@ class PersonBatch:
     context: tuple[dict[str, Any], ...]
     watermark: tuple[int, str]
     fingerprints: tuple[tuple[str, str], ...] = ()
-    scan_cursor: tuple[int, str] | None = None
-    scan_done: bool = True
+
+
+CANDIDATE_PAGE_SIZE = 5000
+# Identifier/contact candidates plus exact native mentions. Name matching is identity
+# matching only (an exact full field), never semantic classification.
+_CANDIDATE = (
+    "deleted=0 AND direction='in' AND sent_ms IS NOT NULL AND time_certainty IN ('native','provider_timestamp')"
+    " AND (sent_ms>? OR (sent_ms=? AND message_id>?))"
+    " AND (sender_identifier IN (SELECT value FROM json_each(?))"
+    " OR sender_contact_id IN (SELECT value FROM json_each(?)) OR mentions_json IS NOT NULL"
+    " OR EXISTS (SELECT 1 FROM json_each(?) WHERE instr(lower(current_text),lower(value))>0))"
+)
+
+
+def _candidate_parameters(person: Any, after: tuple[int, str]) -> tuple[Any, ...]:
+    return (after[0], after[0], after[1], json.dumps([i.value for i in person.identifiers]),
+            json.dumps([i.value for i in person.contact_intervals]), json.dumps(person.names))
 
 
 def evidence_fingerprint(row: dict[str, Any]) -> str:
@@ -77,41 +92,47 @@ class ConsolidationInputs:
     def first_new(self, person_id: str, *, after: tuple[int, str]) -> PersonBatch:
         return self.select(person_id, after=after, cap=1, include_context=False)
 
+    def candidate_page(self, person_id: str, *, after: tuple[int, str], cursor: str = '',
+                       size: int = CANDIDATE_PAGE_SIZE) -> tuple[list[tuple[int, str]], str | None]:
+        """Candidate (sent_ms, message_id) keys from one message-ID slice, and the next cursor.
+
+        History has no global time index, so a time-ordered LIMIT reads all of it.
+        Slicing the primary key bounds each call whatever the size of the history.
+        """
+        person = history_person(int(person_id), self.reader)
+        end = self.queries._rows(
+            "SELECT message_id FROM messages WHERE message_id>? ORDER BY message_id LIMIT 1 OFFSET ?",
+            (cursor, size - 1))
+        until = end[0]['message_id'] if end else None
+        # Unary plus keeps the planner on the primary-key slice.
+        rows = self.queries._rows(
+            "SELECT sent_ms,message_id FROM messages_current WHERE message_id>?"
+            + (" AND message_id<=?" if until is not None else "")
+            + " AND +channel='whatsapp' AND " + _CANDIDATE,
+            (cursor, *(() if until is None else (until,)), *_candidate_parameters(person, after)))
+        return [(row['sent_ms'], row['message_id']) for row in rows], until
+
     def select(self, person_id: str, *, after: tuple[int, str] = (0, ''), cap: int = 100, include_context: bool = True,
-               scan_limit: int | None = None, scan_after: tuple[int, str] | None = None) -> PersonBatch:
+               message_ids: tuple[str, ...] | None = None) -> PersonBatch:
+        """Verified evidence after the watermark, or only from candidate_page() message IDs."""
         if not 1 <= cap <= 500:
             raise ValueError('message cap must be 1..500')
-        if scan_limit is not None and not 1 <= scan_limit <= 500:
-            raise ValueError('scan limit must be 1..500')
         person = history_person(int(person_id), self.reader)
-        # Indexed identifier/contact candidates plus exact native mentions. Name matching
-        # is identity matching only (an exact full field), never semantic classification.
-        identifiers = tuple(i.value for i in person.identifiers)
         contacts = tuple(i.value for i in person.contact_intervals)
-        scan_cursor = scan_after or after
-        scan_done = True
         def scan():
-            nonlocal scan_done
-            cursor = scan_cursor
+            if message_ids is not None:
+                yield from self.queries._rows(
+                    "SELECT * FROM messages_current WHERE message_id IN (SELECT value FROM json_each(?))"
+                    " AND +channel='whatsapp' AND deleted=0 ORDER BY sent_ms,message_id",
+                    (json.dumps(message_ids),))
+                return
+            cursor = after
             while True:
                 rows = self.queries._rows(
-                    "SELECT * FROM messages_current WHERE channel='whatsapp' AND deleted=0"
-                    " AND direction='in' AND sent_ms IS NOT NULL AND time_certainty IN ('native','provider_timestamp')"
-                    " AND (sent_ms>? OR (sent_ms=? AND message_id>?))"
-                    " AND (sender_identifier IN (SELECT value FROM json_each(?))"
-                    " OR sender_contact_id IN (SELECT value FROM json_each(?)) OR mentions_json IS NOT NULL"
-                    " OR EXISTS (SELECT 1 FROM json_each(?) WHERE instr(lower(current_text),lower(value))>0))"
-                    " ORDER BY sent_ms,message_id LIMIT ?",
-                    (cursor[0], cursor[0], cursor[1], json.dumps(identifiers), json.dumps(contacts), json.dumps(person.names), scan_limit or 500),
-                )
-                # Bound inspected candidate rows, including rejected proofs and
-                # ambiguous mentions, rather than only accepted evidence. SQL is
-                # interrupted separately by the live snapshot deadline.
-                scan_done = len(rows) < (scan_limit or 500)
-                if not rows:
-                    return
+                    "SELECT * FROM messages_current WHERE channel='whatsapp' AND " + _CANDIDATE
+                    + " ORDER BY sent_ms,message_id LIMIT 500", _candidate_parameters(person, cursor))
                 yield from rows
-                if scan_limit is not None or len(rows) < 500:
+                if len(rows) < 500:
                     return
                 cursor = (rows[-1]['sent_ms'], rows[-1]['message_id'])
         rows = scan()
@@ -119,7 +140,6 @@ class ConsolidationInputs:
         fingerprints = []
         context: dict[str, dict[str, Any]] = {}
         for row in rows:
-            scan_cursor = (row['sent_ms'], row['message_id'])
             authored = row['sender_basis'] in ('native_identifier', 'owner_attested') and (
                 any(i.value == row['sender_identifier'] and _active(i, row) for i in person.identifiers)
                 or any(i.value == row['sender_contact_id'] and _active(i, row) for i in person.contact_intervals))
@@ -162,4 +182,4 @@ class ConsolidationInputs:
             if len(evidence) == cap:
                 break
         watermark = (evidence[-1].sent_ms, evidence[-1].message_id) if evidence else after
-        return PersonBatch(str(person_id), tuple(evidence), tuple(context.values()), watermark, tuple(fingerprints), scan_cursor, scan_done)
+        return PersonBatch(str(person_id), tuple(evidence), tuple(context.values()), watermark, tuple(fingerprints))

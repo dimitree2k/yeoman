@@ -257,25 +257,105 @@ def test_prepare_pages_match_full_selection_with_shuffled_ids(case):
             return ConsolidationInputs(HistoryQueries(snapshot), case.directory, now_ms=1000).select(str(pid), **kw)
         finally:
             snapshot.close()
+    def candidate_keys(after):
+        snapshot = case.history_reader.open_snapshot(HistoryBoundary(1, ()))
+        try:
+            inputs = ConsolidationInputs(HistoryQueries(snapshot), case.directory, now_ms=1000)
+            keys, cursor, slices = [], '', 0
+            while cursor is not None:
+                found, cursor = inputs.candidate_page(str(pid), after=after, cursor=cursor, size=4)
+                keys.extend(found)
+                slices += 1
+            assert slices > 1
+            return sorted(keys)
+        finally:
+            snapshot.close()
     expected = select(cap=10)
+    keys = candidate_keys((0, ''))
+    assert len(keys) == len(set(keys)) == 18
+    # A watermark excludes everything up to and including itself.
+    assert candidate_keys(keys[4]) == keys[5:]
     evidence, fingerprints, context = [], [], {}
-    cursor = None
-    pages = 0
-    while True:
-        part = select(cap=10-len(evidence), scan_limit=4, scan_after=cursor)
-        pages += 1
+    for start in range(0, len(keys), 4):
+        part = select(cap=10-len(evidence), message_ids=tuple(k[1] for k in keys[start:start + 4]))
         evidence.extend(part.evidence)
         fingerprints.extend(part.fingerprints)
         context.update({r['message_id']: r for r in part.context})
-        assert cursor is None or part.scan_cursor > cursor
-        cursor = part.scan_cursor
-        if part.scan_done or len(evidence) == 10:
+        if len(evidence) == 10:
             break
-    assert pages > 1
+    assert start > 0
     assert tuple(evidence) == expected.evidence
     assert tuple(fingerprints) == expected.fingerprints
     assert tuple(context.values()) == expected.context
     assert part.watermark == expected.watermark
+
+
+def test_candidate_page_and_evidence_load_never_scan_the_whole_history(case):
+    pid = case.add_person('Synthetic A', ids=(('phone', '4915000000001'),))
+    add_messages(case, [pid], 20)
+    snapshot = case.history_reader.open_snapshot(HistoryBoundary(1, ()))
+    try:
+        inputs = ConsolidationInputs(HistoryQueries(snapshot), case.directory, now_ms=1000)
+        executed = []
+        original = inputs.queries._rows
+        def record(sql, parameters=()):
+            executed.append((sql, parameters))
+            return original(sql, parameters)
+        inputs.queries._rows = record
+        keys, cursor = inputs.candidate_page(str(pid), after=(0, ''), size=5)
+        assert len(keys) == 5 and cursor == 'm0000004'
+        inputs.select(str(pid), message_ids=('m0000001', 'm0000002'), include_context=False)
+        slices = [q for q in executed if 'FROM messages_current WHERE message_id' in q[0] and 'json_each' in q[0]]
+        assert len(slices) == 2
+        for sql, parameters in slices:
+            plan = [r[3] for r in case.hdb.execute('EXPLAIN QUERY PLAN ' + sql, parameters)]
+            assert any(d.startswith('SEARCH m USING INDEX sqlite_autoindex_messages_1 (message_id') for d in plan), plan
+    finally:
+        snapshot.close()
+
+
+def test_live_pass_finds_candidates_once_then_loads_by_id(case, tmp_path, monkeypatch):
+    """Every two-message page used to rescan all history and overran the deadline at real volume."""
+    from yeoman_gateway.knowledge._history_capture import HistoryCaptureProducer
+    from yeoman_gateway.knowledge._history_upgrade import upgrade_history_knowledge
+    from yeoman_gateway.knowledge.api import KnowledgeService
+    from yeoman_gateway.knowledge.runtime import RuntimeKnowledgePolicy, RuntimeKnowledgeSources
+    pid = case.add_person('Synthetic A', ids=(('phone', '4915000000001'),))
+    add_messages(case, [pid], 24)
+    case.hdb.execute('UPDATE messages SET native_message_id=message_id')
+    source = KnowledgeStore(tmp_path / 'v2.db')
+    source.set_meta('migration_complete', '1')
+    source.close()
+    upgrade_history_knowledge(source=tmp_path / 'v2.db', target=tmp_path / 'k.db')
+    store = KnowledgeStore(tmp_path / 'k.db', create=False)
+    worker, _ = worker_for(case, store)
+    service = KnowledgeService(store=store, workspace_id='synthetic', people=case.directory,
+        source_authority=RuntimeKnowledgeSources(), policy_authority=RuntimeKnowledgePolicy(engine=None))
+    worker._knowledge = service
+    worker.producer = HistoryCaptureProducer(service)
+    worker._cancel = threading.Event()
+    worker.consolidation_settings = ConsolidationConfig(mode='shadow', persons_per_night=1, messages_per_run=9)
+    batches, full_scans = [], []
+    class Extract:
+        tokens = 0
+        calls = 0
+        def __call__(self, batch, active):
+            batches.append([e.message_id for e in batch.evidence])
+            return ()
+    worker.consolidation_extractor = Extract()
+    original = HistoryQueries._rows
+    def record(self, sql, parameters=()):
+        if 'instr(' in sql and 'ORDER BY sent_ms' in sql:
+            full_scans.append(sql)
+        return original(self, sql, parameters)
+    monkeypatch.setattr(HistoryQueries, '_rows', record)
+    try:
+        asyncio.run(run_live_pass(worker, now_ms=100000))
+        assert batches == [[f'm{i:07}' for i in range(9)]]
+        assert full_scans == []
+        assert store.scalar('SELECT watermark_sent_ms FROM knowledge_consolidation_state') == 9
+    finally:
+        store.close()
 
 
 def test_discovery_plan_uses_primary_and_automatic_join_indexes(case):
