@@ -8,6 +8,9 @@ REPO="${YEOMAN_REPO:-$HOME/Documents/yeoman}"
 REVIEW_DIR="${REVIEW_DIR:-$HOME/.yeoman/data/ops/log-review}"
 WORKTREE="${WORKTREE:-$HOME/.cache/yeoman-log-review/worktree}"
 AUTONOMY="$(cat "$REVIEW_DIR/autonomy" 2>/dev/null || echo pr-only)"
+# The advisory dsh review of drafts uses the owner's dsh account: off unless the
+# owner writes "on" into this file.
+DRAFT_ADVICE="$(cat "$REVIEW_DIR/draft-advice" 2>/dev/null || echo off)"
 BUDGET_USD="${LOG_REVIEW_BUDGET_USD:-8}"
 TODAY="$(date +%F)"
 RUN_DIR="$REVIEW_DIR/runs/$TODAY-$(date +%H%M%S)"
@@ -225,9 +228,13 @@ while read -r pr branch; do
   reason="$(printf '%s\n' "$GATE" | grep -E "^#$pr: " | tail -1 | sed "s/^#$pr: //" || true)"
   [ -n "$reason" ] || reason="$(section 'Needs you because' "$body")"
   [ "${reason:-merge candidate}" != "merge candidate" ] || reason="auto-merge is off ($AUTONOMY)"
-  advice="$(advise "$pr" "${branch#log-review/}" </dev/null)"
-  rec="${advice%%|*}"; why="${advice#*|}"
-  decide "#$pr|$(jq -r .title <<<"$json"). $(section Problem "$body") Needs you: ${reason%.}. Recommend: ${rec:-no recommendation (review failed)}${why:+ ($why)}."
+  rec=""; why=""
+  if [ "$DRAFT_ADVICE" = "on" ]; then
+    advice="$(advise "$pr" "${branch#log-review/}" </dev/null)"
+    rec="${advice%%|*}"; why="${advice#*|}"
+    rec="Recommend: ${rec:-no recommendation (review failed)}${why:+ ($why)}."
+  fi
+  decide "#$pr|$(jq -r .title <<<"$json"). $(section Problem "$body") Needs you: ${reason%.}.${rec:+ $rec}"
 done <<<"$NEW_DRAFTS"
 git -C "$WORKTREE" checkout -q --detach origin/main || true
 
