@@ -192,12 +192,11 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
             break
         if settings.runtime_budget_seconds is not None and time.monotonic() - started >= settings.runtime_budget_seconds:
             break
-        scan_after = None
         prepared: list[PersonBatch] = []
         prepare_generation = None
         prepared_after = None
-        def prepare(snapshot):
-            nonlocal prepared_after
+        def prepare(snapshot, read):
+            nonlocal prepare_generation, prepared_after
             if prepare_generation is not None and snapshot.generation != prepare_generation:
                 raise SnapshotOverrunError('generation_changed')
             with worker.producer.scope(snapshot) as (queries, sources):
@@ -206,24 +205,42 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
                 after = runner.watermark(person)
                 if prepared_after is not None and after != prepared_after:
                     raise SnapshotOverrunError('watermark_changed')
-                prepared_after = after
-                remaining = settings.messages_per_run - sum(len(p.evidence) for p in prepared)
-                return (snapshot.generation, runner.inputs.select(person, after=after, cap=remaining,
-                    scan_limit=PREPARE_PAGE_SIZE, scan_after=scan_after), runner.active(person))
+                result = read(runner, after)
+                prepare_generation, prepared_after = snapshot.generation, after
+                return result
+        def check_runtime():
+            if settings.runtime_budget_seconds is not None and time.monotonic() - started >= settings.runtime_budget_seconds:
+                raise SnapshotOverrunError('runtime_budget')
         try:
-            while True:
-                prepare_generation, part, active = await short_snapshot(worker, prepare)
-                prepared.append(part)
-                scan_after = part.scan_cursor
-                if part.scan_done or sum(len(p.evidence) for p in prepared) >= settings.messages_per_run:
+            # Find all candidate keys once, in bounded slices. The generation fence
+            # keeps them valid while their evidence is then loaded a few at a time.
+            keys: list[tuple[int, str]] = []
+            cursor: str | None = ''
+            while cursor is not None:
+                if worker._cancel.is_set():
+                    return
+                check_runtime()
+                def find(runner, after, cursor=cursor):
+                    return runner.inputs.candidate_page(person, after=after, cursor=cursor)
+                found, cursor = await short_snapshot(worker, lambda snapshot, read=find: prepare(snapshot, read))
+                keys.extend(found)
+            keys.sort()
+            active = []
+            for start in range(0, len(keys), PREPARE_PAGE_SIZE):
+                ids = tuple(message_id for _, message_id in keys[start:start + PREPARE_PAGE_SIZE])
+                remaining = settings.messages_per_run - sum(len(p.evidence) for p in prepared)
+                if remaining <= 0:
                     break
                 if worker._cancel.is_set():
                     return
-                if settings.runtime_budget_seconds is not None and time.monotonic() - started >= settings.runtime_budget_seconds:
-                    raise SnapshotOverrunError('runtime_budget')
+                check_runtime()
+                def load(runner, after, ids=ids, remaining=remaining):
+                    return runner.inputs.select(person, after=after, cap=remaining, message_ids=ids), runner.active(person)
+                part, active = await short_snapshot(worker, lambda snapshot, read=load: prepare(snapshot, read))
+                prepared.append(part)
             batch = PersonBatch(person, tuple(e for p in prepared for e in p.evidence),
                 tuple({r['message_id']: r for p in prepared for r in p.context}.values()),
-                next((p.watermark for p in reversed(prepared) if p.evidence), part.watermark),
+                next((p.watermark for p in reversed(prepared) if p.evidence), prepared_after),
                 tuple(f for p in prepared for f in p.fingerprints))
         except SnapshotOverrunError as exc:
             logger.warning('knowledge_consolidation snapshot_overrun phase=prepare reason={}', exc.reason)
