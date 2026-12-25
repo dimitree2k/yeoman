@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Daily headless log review (started by the Overseer ops-log-review runbook): reads the Overseer digest,
-# lets Claude Code fix up to three issues as PRs, deploys if it merged something, and sends a Telegram summary.
+# lets Claude Code fix up to three issues as PRs, tests open Dependabot upgrades, deploys what it merged,
+# and sends one Telegram message with everything that needs the owner.
 set -euo pipefail
 
 REPO="${YEOMAN_REPO:-$HOME/Documents/yeoman}"
@@ -122,27 +123,75 @@ if [ "$AUTONOMY" = "auto-merge" ] && [ -s "$CANDIDATES" ]; then
   SUMMARY="$SUMMARY"$'\n\n'"Second review (dsh):$GATE"
 fi
 
-# Only the review's own squash merges are deployed-and-maybe-reverted; other
+# Owner decisions collected for the one closing message: "#<pr>|<line>" per entry.
+DECISIONS=""
+decide() { DECISIONS="$DECISIONS"$'\n'"$1"; }
+
+# Dependabot leaves major upgrades open (the CI auto-merge only takes minor and patch,
+# and CI does not run the unit tests). Test each one here, in its own worktree and
+# environment, with the full default test suite. In auto-merge mode a green one is
+# merged and goes through the same deploy, smoke check and revert as the fixes.
+DEP_MERGED=""
+test_dependabot() {  # test_dependabot <pr> <branch>: prints one result line
+  local pr="$1" branch="$2" dir="$HOME/.cache/yeoman-log-review/dependabot-$1" out summary
+  if [[ "$branch" == dependabot/github_actions/* ]]; then
+    (cd "$REPO" && timeout 900 gh pr checks "$pr" --watch --interval 20 >/dev/null) \
+      && echo "green: workflow-only change, CI passed" || echo "red: CI not green"
+    return
+  fi
+  git -C "$REPO" fetch -q origin "$branch" || { echo "red: branch not fetchable"; return; }
+  git -C "$REPO" worktree remove -f "$dir" 2>/dev/null || rm -rf "$dir"
+  git -C "$REPO" worktree add -q --detach "$dir" FETCH_HEAD || { echo "red: worktree failed"; return; }
+  out="$RUN_DIR/dependabot-$pr.log"
+  if ! (cd "$dir" && uv sync -q --frozen --all-packages) > "$out" 2>&1; then
+    echo "red: dependencies do not install (see $out)"
+  elif (cd "$dir" && ulimit -Sn 1024 && timeout 2400 uv run python -m pytest -q -n 4 \
+        --dist worksteal -p no:cacheprovider) >> "$out" 2>&1; then
+    echo "green: $(grep -E '[0-9]+ passed' "$out" | tail -1)"
+  else
+    summary="$(grep -E '[0-9]+ (passed|failed)|^FAILED ' "$out" | tail -4 | tr '\n' ' ')"
+    echo "red: tests fail: ${summary:-no test summary, see $out}"
+  fi
+  git -C "$REPO" worktree remove -f "$dir" 2>/dev/null || rm -rf "$dir"
+}
+DEPS="$(cd "$REPO" && gh pr list --state open --author app/dependabot --limit 20 \
+  --json number,headRefName,title,headRefOid -q '.[] | "\(.number) \(.headRefName) \(.headRefOid) \(.title)"' || true)"
+while read -r pr branch sha title; do
+  [ -n "${pr:-}" ] || continue
+  result="$(test_dependabot "$pr" "$branch" </dev/null 2>&1 | tail -1)"
+  if [[ "$result" == green:* ]] && [ "$AUTONOMY" = "auto-merge" ] \
+      && (cd "$REPO" && gh pr merge "$pr" --squash --delete-branch --match-head-commit "$sha" </dev/null >/dev/null); then
+    DEP_MERGED="$DEP_MERGED $pr"
+    SUMMARY="$SUMMARY"$'\n'"Dependency #$pr merged (${result#green: }): $title"
+  elif [[ "$result" == green:* ]]; then
+    decide "#$pr|$title. Tests pass (${result#green: }). Recommend: merge. Not merged because auto-merge is off ($AUTONOMY)."
+  else
+    decide "#$pr|$title. ${result#red: }. Recommend: hold until a fix or a newer release; close it if it stays red."
+  fi
+done <<<"$DEPS"
+
+# Only this run's own squash merges are deployed-and-maybe-reverted; other
 # threads' merges that landed meanwhile are never touched.
 MERGED="$(cd "$REPO" && gh pr list --state merged --limit 20 \
   --search "head:log-review/ merged:>=$START_ISO" --json mergeCommit,headRefName \
   -q '.[] | select(.headRefName | startswith("log-review/revert-") | not) | .mergeCommit.oid' || true)"
+# Dependency merges came after the fixes; deploy-and-check reverts newest first.
+for pr in $DEP_MERGED; do
+  MERGED="$(cd "$REPO" && gh pr view "$pr" --json mergeCommit -q .mergeCommit.oid </dev/null || true)"$'\n'"$MERGED"
+done
 
 if [ "$AUTONOMY" = "auto-merge" ] && [ -n "$MERGED" ]; then
   # shellcheck disable=SC2086
   "$REPO/ops/log-review/deploy-and-check.sh" $MERGED >> "$RUN_DIR/deploy.log" 2>&1
   case $? in
     0) SUMMARY="$SUMMARY"$'\n\n'"Deployed; smoke check passed." ;;
-    2) SUMMARY="$SUMMARY"$'\n\n'"⚠️ Deploy failed before the smoke check; the merged fix is not live. See $RUN_DIR/deploy.log" ;;
-    1) SUMMARY="$SUMMARY"$'\n\n'"⚠️ Smoke check failed; the review's merges were reverted and the revert deployed. See $RUN_DIR/deploy.log" ;;
+    2) SUMMARY="$SUMMARY"$'\n\n'"⚠️ Deploy failed before the smoke check; the merged changes are not live. See $RUN_DIR/deploy.log" ;;
+    1) SUMMARY="$SUMMARY"$'\n\n'"⚠️ Smoke check failed; this run's merges were reverted and the revert deployed. See $RUN_DIR/deploy.log" ;;
     *) SUMMARY="$SUMMARY"$'\n\n'"🔴 Smoke check failed and the revert did not complete. Needs a look: $RUN_DIR/deploy.log" ;;
   esac
 fi
 
-notify "🔎 Log review $TODAY ($AUTONOMY)"$'\n'"$SUMMARY"
-
-# One clear message per PR from this run that is still open (a draft, or a
-# candidate the reviews blocked), so Dimitry knows what needs his decision.
+# A draft fix gets an advisory review too, so the decision arrives with a recommendation.
 section() {  # section <heading> <body>: text after **<heading>:** up to the next heading
   awk -v h="**$1:**" -v t="$1" '
     !p && index($0, h) == 1 { p = 1; $0 = substr($0, length(h) + 1); sub(/^ +/, "")
@@ -151,32 +200,55 @@ section() {  # section <heading> <body>: text after **<heading>:** up to the nex
                    if (tolower(x) == tolower(t)) { p = 1; next } }
     p && (/^\*\*[^*]+:\*\*/ || /^#/) { exit }
     p && !NF && n { exit }
-    p && NF { print; n++ }' <<<"$2" | head -c 700 || true
+    p && NF { print; n++ }' <<<"$2" | head -c 400 || true
 }
-first_section() {  # first_section <body> <heading>...: first heading that has text
-  local body="$1" h text; shift
-  for h in "$@"; do text="$(section "$h" "$body")"; [ -n "$text" ] && { printf '%s' "$text"; return; }; done
-  printf 'not described in the PR'
+advise() {  # advise <pr> <branch suffix>: prints "<RECOMMEND line>|<WHY line>"
+  local pr="$1" diff advice
+  diff="$(cd "$REPO" && gh pr view "$pr" --json title,body -q '.title + "\n\n" + .body'; \
+    cd "$REPO" && gh pr diff "$pr")" || return 0
+  advice="$(cd "$WORKTREE" && git checkout -q --detach "origin/log-review/$2" 2>/dev/null; \
+    { cat "$REPO/ops/log-review/review-advice.md"; \
+      printf '\n--- PULL REQUEST ---\n%s\n' "$diff"; } \
+    | timeout 900 dsh headless - 2>> "$RUN_DIR/dsh.err")"
+  printf '#%s advisory review:\n%s\n\n' "$pr" "$advice" >> "$RUN_DIR/dsh-reviews.md"
+  printf '%s|%s' "$(grep -E '^RECOMMEND: ' <<<"$advice" | tail -1 | sed 's/^RECOMMEND: //')" \
+    "$(grep -E '^WHY: ' <<<"$advice" | tail -1 | sed 's/^WHY: //')"
 }
-draft_notice() {  # draft_notice <pr number>
-  local pr="$1" json title url body reason
-  json="$(cd "$REPO" && gh pr view "$pr" --json title,url,body)" || return 0
-  title="$(jq -r .title <<<"$json")"; url="$(jq -r .url <<<"$json")"
+git -C "$REPO" fetch -q origin
+NEW_DRAFTS="$(cd "$REPO" && gh pr list --state open --limit 20 \
+  --search "head:log-review/ created:>=$START_ISO" --json number,headRefName \
+  -q '.[] | "\(.number) \(.headRefName)"' || true)"
+while read -r pr branch; do
+  [ -n "${pr:-}" ] || continue
+  json="$(cd "$REPO" && gh pr view "$pr" --json title,body </dev/null)" || continue
   body="$(jq -r .body <<<"$json")"
   reason="$(printf '%s\n' "$GATE" | grep -E "^#$pr: " | tail -1 | sed "s/^#$pr: //" || true)"
   [ -n "$reason" ] || reason="$(section 'Needs you because' "$body")"
-  [ -n "$reason" ] || reason="outside the auto-merge scope"
-  [ "$reason" != "merge candidate" ] || reason="auto-merge is off ($AUTONOMY)"
-  printf '🟡 PR #%s needs your decision\n%s\n\nProblem: %s\n\nCause: %s\n\nWhat was tried: %s\n\nWhy it did not merge: %s\n\n%s' \
-    "$pr" "$title" \
-    "$(first_section "$body" Problem Incident Signature)" \
-    "$(first_section "$body" Cause)" \
-    "$(first_section "$body" 'What I tried' Fix)" \
-    "$reason" "$url"
-}
-OPEN_PRS="$(cd "$REPO" && gh pr list --state open --limit 20 \
-  --search "head:log-review/ created:>=$START_ISO" --json number -q '.[].number' || true)"
-for pr in $OPEN_PRS; do
-  notify "$(draft_notice "$pr")"
+  [ "${reason:-merge candidate}" != "merge candidate" ] || reason="auto-merge is off ($AUTONOMY)"
+  advice="$(advise "$pr" "${branch#log-review/}" </dev/null)"
+  rec="${advice%%|*}"; why="${advice#*|}"
+  decide "#$pr|$(jq -r .title <<<"$json"). $(section Problem "$body") Needs you: ${reason%.}. Recommend: ${rec:-no recommendation (review failed)}${why:+ ($why)}."
+done <<<"$NEW_DRAFTS"
+git -C "$WORKTREE" checkout -q --detach origin/main || true
+
+# Fixes from earlier runs that are still open, so none is forgotten.
+OLD_DRAFTS="$(cd "$REPO" && gh pr list --state open --limit 20 \
+  --search "head:log-review/ created:<$START_ISO" --json number,title,createdAt \
+  -q '.[] | "#\(.number) \(.title) (open since \(.createdAt[:10]))"' || true)"
+
+# One message: the summary, then every decision with its options.
+MESSAGE="🔎 Log review $TODAY ($AUTONOMY)"$'\n'"$SUMMARY"
+if [ -n "$DECISIONS" ]; then
+  MESSAGE="$MESSAGE"$'\n\n'"🟡 Your decision ($(grep -c . <<<"$DECISIONS")). Reply in the project with \"merge #N\", \"hold #N\" or \"close #N\":"
+  while IFS='|' read -r pr text; do
+    [ -n "$pr" ] || continue
+    MESSAGE="$MESSAGE"$'\n'"• $pr $text https://github.com/dimitree2k/yeoman/pull/${pr#\#}"
+  done <<<"$DECISIONS"
+fi
+[ -z "$OLD_DRAFTS" ] || MESSAGE="$MESSAGE"$'\n\n'"Still open from earlier runs:"$'\n'"$OLD_DRAFTS"
+# Telegram takes 4096 characters a message; split only when needed.
+while [ -n "$MESSAGE" ]; do
+  notify "${MESSAGE:0:4000}"
+  MESSAGE="${MESSAGE:4000}"
 done
 exit "$STATUS"
