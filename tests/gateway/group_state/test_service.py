@@ -335,11 +335,194 @@ async def test_rebuild_writes_all_sections(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_rebuild_carries_fresh_unread_section_and_always_builds_live_section(tmp_path) -> None:
+    clock = [1_000_000]
+    live = StubContributor("presence")
+    shadow = StubContributor("unused")
+    settings = _settings(
+        shadow_rebuild_seconds=60,
+        views={
+            "reply": {
+                "mode": "shadow",
+                "chats": [f"whatsapp:{CHAT_A}"],
+                "state": "off",
+            }
+        },
+    )
+    service, store, _ = _service(
+        tmp_path, registry=_registry(live, shadow), clock=clock, settings=settings
+    )
+    try:
+        first = await service.rebuild("whatsapp", CHAT_A)
+        assert first is not None
+        previous_shadow = first.sections["unused"]
+        live.version = 2
+        shadow.version = 2
+        clock[0] += 30_000
+        second = await service.rebuild("whatsapp", CHAT_A)
+        assert second is not None
+        assert second.sections["presence"].data["version"] == 2
+        assert second.sections["unused"] == previous_shadow
+        assert second.sections["unused"].produced_at_ms == first.sections["unused"].produced_at_ms
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_rebuild_refreshes_missing_and_expired_shadow_sections(tmp_path) -> None:
+    clock = [1_000_000]
+    shadow = StubContributor("unused")
+    settings = _settings(shadow_rebuild_seconds=60)
+    service, store, _ = _service(
+        tmp_path, registry=_registry(shadow), clock=clock, settings=settings
+    )
+    try:
+        first = await service.rebuild("whatsapp", CHAT_A)
+        assert first is not None
+        shadow.version = 2
+        clock[0] += 61_000
+        second = await service.rebuild("whatsapp", CHAT_A)
+        assert second is not None
+        assert second.sections["unused"].data["version"] == 2
+        assert second.sections["unused"].produced_at_ms == clock[0]
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_rebuild_carries_when_all_consumers_are_off(tmp_path) -> None:
+    clock = [1_000_000]
+    contributor = StubContributor("presence")
+    service, store, _ = _service(
+        tmp_path,
+        registry=_registry(contributor),
+        clock=clock,
+        settings=_settings(shadow_rebuild_seconds=60),
+    )
+    try:
+        first = await service.rebuild("whatsapp", CHAT_A)
+        assert first is not None
+        contributor.version = 2
+        clock[0] += 30_000
+        second = await service.rebuild("whatsapp", CHAT_A)
+        assert second is not None
+        assert second.sections["presence"].data["version"] == 1
+        assert second.sections["presence"].produced_at_ms == first.sections["presence"].produced_at_ms
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_periodic_mapping_change_enabling_live_section_forces_rebuild(tmp_path) -> None:
+    clock = [1_000_000]
+    contributor = StubContributor("presence")
+    settings = _settings(rebuild_every_seconds=30)
+    service, store, _ = _service(
+        tmp_path, registry=_registry(contributor), clock=clock, settings=settings
+    )
+    try:
+        service.mark_dirty("whatsapp", CHAT_A)
+        await service.tick_once()
+        first = store.get("whatsapp", CHAT_A)
+        assert first is not None
+        contributor.version = 2
+        settings.views.reply.mode = "shadow"
+        settings.views.reply.chats = [f"whatsapp:{CHAT_A}"]
+        clock[0] += 30_000
+        await service.tick_once()
+        second = store.get("whatsapp", CHAT_A)
+        assert second is not None
+        assert second.revision == first.revision + 1
+        assert second.sections["presence"].data["version"] == 2
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_periodic_skip_does_not_hide_due_shadow_section(tmp_path) -> None:
+    clock = [1_000_000]
+    contributor = StubContributor("presence")
+    settings = _settings(
+        shadow_rebuild_seconds=60,
+        idle_rebuild_seconds=120,
+        rebuild_every_seconds=30,
+    )
+    service, store, _ = _service(
+        tmp_path, registry=_registry(contributor), clock=clock, settings=settings
+    )
+    try:
+        service.mark_dirty("whatsapp", CHAT_A)
+        await service.tick_once()
+        first = store.get("whatsapp", CHAT_A)
+        assert first is not None
+        contributor.version = 2
+        clock[0] += 60_000
+        await service.tick_once()
+        second = store.get("whatsapp", CHAT_A)
+        assert second is not None
+        assert second.revision == first.revision + 1
+        assert second.sections["presence"].data["version"] == 2
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_consumer_mapping_error_rebuilds_all_sections(tmp_path, monkeypatch) -> None:
+    clock = [1_000_000]
+    live = StubContributor("presence")
+    shadow = StubContributor("unused")
+    settings = _settings(
+        rebuild_every_seconds=30,
+        views={
+            "reply": {
+                "mode": "shadow",
+                "chats": [f"whatsapp:{CHAT_A}"],
+            }
+        }
+    )
+    service, store, _ = _service(
+        tmp_path, registry=_registry(live, shadow), clock=clock, settings=settings
+    )
+    try:
+        first = await service.rebuild("whatsapp", CHAT_A)
+        assert first is not None
+        live.version = shadow.version = 2
+
+        def broken_mapping(_config):
+            raise RuntimeError("unknown consumer")
+
+        monkeypatch.setattr(
+            "yeoman_gateway.group_state.view_reader.consumed_section_keys", broken_mapping
+        )
+        clock[0] += 30_000
+        await service.tick_once()
+        second = store.get("whatsapp", CHAT_A)
+        assert second is not None
+        assert second.revision == first.revision + 1
+        assert second.sections["presence"].data["version"] == 2
+        assert second.sections["unused"].data["version"] == 2
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
 async def test_failed_contributor_keeps_previous_section(tmp_path) -> None:
     clock = [1_000_000]
     good = StubContributor("presence")
     flaky = StubContributor("budgets")
-    service, store, _ = _service(tmp_path, registry=_registry(good, flaky), clock=clock)
+    service, store, _ = _service(
+        tmp_path,
+        registry=_registry(good, flaky),
+        clock=clock,
+        settings=_settings(
+            views={
+                "reply": {
+                    "mode": "shadow",
+                    "chats": [f"whatsapp:{CHAT_A}"],
+                }
+            }
+        ),
+    )
     try:
         first = await service.rebuild("whatsapp", CHAT_A)
         assert first is not None
@@ -393,6 +576,68 @@ async def test_min_interval_coalesces(tmp_path) -> None:
         await service.tick_once()
         assert store.get("whatsapp", CHAT_A).revision == 2
         assert service._dirty == set()
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_unchanged_periodic_chat_skips_rebuild_and_preserves_revision(tmp_path) -> None:
+    clock = [1_000_000]
+    contributor = StubContributor("presence")
+    service, store, projector = _service(
+        tmp_path, registry=_registry(contributor), clock=clock,
+        settings=_settings(
+            idle_rebuild_seconds=60, rebuild_every_seconds=30, chats=[f"whatsapp:{CHAT_A}"]
+        ),
+    )
+    try:
+        service.mark_dirty("whatsapp", CHAT_A)
+        await service.tick_once()
+        first = store.get("whatsapp", CHAT_A)
+        assert first is not None
+        calls = projector.calls
+        clock[0] += 30_000
+        await service.tick_once()
+        assert store.get("whatsapp", CHAT_A).revision == first.revision
+        assert projector.calls == calls + 1  # invalidation snapshot only
+        assert store.freshness_ms("whatsapp", CHAT_A, first.revision) == clock[0]
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_changed_periodic_chat_rebuilds(tmp_path) -> None:
+    clock = [1_000_000]
+    service, store, projector = _service(
+        tmp_path, registry=_registry(StubContributor("presence")), clock=clock,
+        settings=_settings(rebuild_every_seconds=30, chats=[f"whatsapp:{CHAT_A}"]),
+    )
+    try:
+        service.mark_dirty("whatsapp", CHAT_A)
+        await service.tick_once()
+        projector.add_message("m2")
+        clock[0] += 30_000
+        await service.tick_once()
+        assert store.get("whatsapp", CHAT_A).revision == 2
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_idle_rebuild_ceiling_forces_periodic_rebuild(tmp_path) -> None:
+    clock = [1_000_000]
+    service, store, _ = _service(
+        tmp_path, registry=_registry(StubContributor("presence")), clock=clock,
+        settings=_settings(
+            rebuild_every_seconds=30, idle_rebuild_seconds=60, chats=[f"whatsapp:{CHAT_A}"]
+        ),
+    )
+    try:
+        service.mark_dirty("whatsapp", CHAT_A)
+        await service.tick_once()
+        clock[0] += 60_000
+        await service.tick_once()
+        assert store.get("whatsapp", CHAT_A).revision == 2
     finally:
         store.close()
 
@@ -487,6 +732,33 @@ def _item_state(*, item_id: str = "label-1", source: str = "m1") -> Section:
 
 
 @pytest.mark.asyncio
+async def test_invalidation_scrub_survives_carry_of_shadow_section(tmp_path) -> None:
+    clock = [1_000_000]
+    projector = FakeProjector()
+    projector.add_message("m1")
+    projector.add_event("e-delete", "delete", 500, target_message_id="m1")
+    contributor = StubContributor("unused")
+    service, store, _ = _service(
+        tmp_path, registry=_registry(contributor), clock=clock, projector=projector
+    )
+    try:
+        first = await service.rebuild("whatsapp", CHAT_A)
+        assert first is not None
+        section = _section_with_item(key="unused")
+        store.merge_sections("whatsapp", CHAT_A, {"unused": section}, updated_ms=clock[0])
+        clock[0] += 30_000
+        service.mark_dirty("whatsapp", CHAT_A)
+        await service.tick_once()
+        state = store.get("whatsapp", CHAT_A)
+        assert state is not None
+        assert state.revision == first.revision + 3
+        assert state.sections["unused"].items == ()
+        assert state.sections["unused"].produced_at_ms == section.produced_at_ms
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
 async def test_invalidation_scrubs_deleted_source(tmp_path) -> None:
     clock = [1_000_000]
     projector = FakeProjector()
@@ -514,6 +786,68 @@ async def test_invalidation_scrubs_deleted_source(tmp_path) -> None:
         assert state.sections["conversations"].items == ()
         assert state.revision == 2
         assert store.invalidation_cursor("whatsapp", CHAT_A) == (500, "e-delete")
+    finally:
+        store.close()
+        projector.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("view_state", "expected_window_ms"), [("off", 24 * 3_600_000), ("on", 7 * 86_400_000)])
+async def test_rebuild_fingerprint_uses_live_window_and_keeps_its_bound(
+    tmp_path, monkeypatch, view_state: str, expected_window_ms: int
+) -> None:
+    from yeoman_gateway.history.queries import HistoryQueries
+
+    clock = [4_000_000_000]
+    settings = _settings(
+        rebuild_every_seconds=30,
+        views={
+            "reply": {
+                "mode": "shadow",
+                "chats": [f"whatsapp:{CHAT_A}"],
+                "state": view_state,
+            }
+        },
+    )
+    service, store, projector = _service(
+        tmp_path,
+        registry=_registry(StubContributor("presence"), StubContributor("people_activity")),
+        clock=clock,
+        settings=settings,
+    )
+    seen_bounds: list[tuple[str, int]] = []
+    original = HistoryQueries.chat_change_fingerprint
+
+    def track(self, chat_id: str, *, since_ms: int, channel: str = "whatsapp"):
+        seen_bounds.append((chat_id, since_ms))
+        return original(self, chat_id, since_ms=since_ms, channel=channel)
+
+    monkeypatch.setattr(HistoryQueries, "chat_change_fingerprint", track)
+    try:
+        await service.rebuild("whatsapp", CHAT_A)
+        chat_a_bounds = [since_ms for chat_id, since_ms in seen_bounds if chat_id == CHAT_A]
+        assert chat_a_bounds == [clock[0] - expected_window_ms]
+        clock[0] += 30_000
+        await service._invalidate_chat("whatsapp", CHAT_A, clock[0], fingerprint_check=True)
+        chat_a_bounds = [since_ms for chat_id, since_ms in seen_bounds if chat_id == CHAT_A]
+        assert chat_a_bounds[-1] == chat_a_bounds[0]
+        assert store.get("whatsapp", CHAT_A).revision == 1
+
+        if view_state == "on":
+            settings.people_window_days = 3
+            changed_window_ms = 3 * 86_400_000
+        else:
+            settings.window_hours = 48
+            changed_window_ms = 48 * 3_600_000
+        clock[0] += 30_000
+        await service._invalidate_chat("whatsapp", CHAT_A, clock[0], fingerprint_check=True)
+        chat_a_bounds = [since_ms for chat_id, since_ms in seen_bounds if chat_id == CHAT_A]
+        assert chat_a_bounds[-1] == 4_000_000_000 - changed_window_ms
+        assert service._current_fingerprints[("whatsapp", CHAT_A)] is None
+        await service.rebuild("whatsapp", CHAT_A)
+        chat_a_bounds = [since_ms for chat_id, since_ms in seen_bounds if chat_id == CHAT_A]
+        assert chat_a_bounds[-1] == clock[0] - changed_window_ms
+        assert store.get("whatsapp", CHAT_A).revision == 2
     finally:
         store.close()
         projector.close()

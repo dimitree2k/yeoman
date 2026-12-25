@@ -7,6 +7,7 @@ matching snapshot, so a racing writer can never leave a half-written document.
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -34,6 +35,15 @@ _DDL = (
         updated_ms INTEGER NOT NULL,
         document TEXT NOT NULL,
         PRIMARY KEY (channel, chat_id, revision)
+    )""",
+    """CREATE TABLE IF NOT EXISTS group_state_fingerprints (
+        channel TEXT NOT NULL,
+        chat_id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        built_ms INTEGER NOT NULL,
+        verified_ms INTEGER NOT NULL,
+        revision INTEGER NOT NULL,
+        PRIMARY KEY (channel, chat_id)
     )""",
     "CREATE INDEX IF NOT EXISTS idx_group_state_snapshots_chat "
     "ON group_state_snapshots(channel, chat_id, revision DESC)",
@@ -587,6 +597,10 @@ class GroupStateStore:
                     (channel, chat_id),
                 )
                 conn.execute(
+                    "DELETE FROM group_state_fingerprints WHERE channel = ? AND chat_id = ?",
+                    (channel, chat_id),
+                )
+                conn.execute(
                     "DELETE FROM group_state_cursors WHERE channel = ? AND chat_id = ?",
                     (channel, chat_id),
                 )
@@ -595,6 +609,63 @@ class GroupStateStore:
                 conn.execute("ROLLBACK")
                 raise
         return int(removed)
+
+    def rebuild_fingerprint(self, channel: str, chat_id: str) -> tuple[str, int, int, int] | None:
+        """Return the successful baseline, build age, verification time and revision."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT fingerprint, built_ms, verified_ms, revision FROM group_state_fingerprints"
+                " WHERE channel = ? AND chat_id = ?",
+                (str(channel), str(chat_id)),
+            ).fetchone()
+        return (str(row["fingerprint"]), int(row["built_ms"]), int(row["verified_ms"]), int(row["revision"])) if row else None
+
+    def record_rebuild_fingerprint(
+        self, channel: str, chat_id: str, fingerprint: tuple[object, ...], built_ms: int, revision: int
+    ) -> None:
+        """Save a successful snapshot baseline without revising the state document."""
+        encoded = json.dumps(fingerprint, separators=(",", ":"), ensure_ascii=False)
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO group_state_fingerprints"
+                " (channel, chat_id, fingerprint, built_ms, verified_ms, revision) VALUES (?, ?, ?, ?, ?, ?)",
+                (str(channel), str(chat_id), encoded, int(built_ms), int(built_ms), int(revision)),
+            )
+
+    def clear_rebuild_fingerprint(self, channel: str, chat_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM group_state_fingerprints WHERE channel = ? AND chat_id = ?",
+                (str(channel), str(chat_id)),
+            )
+
+    def verify_rebuild_fingerprint(
+        self, channel: str, chat_id: str, verified_ms: int, revision: int
+    ) -> bool:
+        """Refresh freshness only while the matching state revision remains current."""
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE group_state_fingerprints SET verified_ms = ?"
+                " WHERE channel = ? AND chat_id = ? AND revision = ?"
+                " AND EXISTS (SELECT 1 FROM group_state WHERE channel = ? AND chat_id = ?"
+                " AND revision = ?)",
+                (
+                    int(verified_ms), str(channel), str(chat_id), int(revision),
+                    str(channel), str(chat_id), int(revision),
+                ),
+            )
+        return cursor.rowcount == 1
+
+    def freshness_ms(self, channel: str, chat_id: str, revision: int) -> int | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT f.verified_ms FROM group_state_fingerprints AS f"
+                " JOIN group_state AS s ON s.channel = f.channel AND s.chat_id = f.chat_id"
+                " AND s.revision = f.revision"
+                " WHERE f.channel = ? AND f.chat_id = ? AND f.revision = ?",
+                (str(channel), str(chat_id), int(revision)),
+            ).fetchone()
+        return int(row["verified_ms"]) if row else None
 
     def list_chats(self) -> list[tuple[str, str, int, int]]:
         with self._lock:

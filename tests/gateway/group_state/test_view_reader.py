@@ -11,12 +11,24 @@ from pydantic import ValidationError
 from yeoman_gateway.adapters.responder_llm import LLMResponder
 from yeoman_gateway.bus.queue import MessageBus
 from yeoman_gateway.group_state.contract import ReaderContext
+from yeoman_gateway.group_state.store import GroupStateStore
 from yeoman_gateway.group_state.view_reader import GroupStateViewReader
 from yeoman_gateway.group_state.views import ViewTarget
 from yeoman_gateway.providers.base import LLMProvider, LLMResponse
 from yeoman_shared.config.schema import Config, GroupStateConfig
 
-from tests.gateway.group_state.test_views import CHAT, LULL, M1, _full_state, _reader, _target
+from tests.gateway.group_state.test_views import (
+    CHAT,
+    LULL,
+    M1,
+    NOW,
+    _full_state,
+    _presence,
+    _reader,
+    _section,
+    _state,
+    _target,
+)
 
 MINUTE = 60_000
 
@@ -99,6 +111,65 @@ def test_config_views_forbid_unknown_keys() -> None:
         GroupStateConfig.model_validate({"views": {"reply": {"enabled": True}}})
     with pytest.raises(ValidationError):
         GroupStateConfig.model_validate({"views": {"writer": {"mode": "maybe"}}})
+
+
+def test_verified_freshness_renders_old_sections_and_is_revision_bound(tmp_path) -> None:
+    chat_id = "group-a@g.us"
+    state = _state(
+        {
+            "presence": _section("presence", _presence(names=()), produced_at_ms=NOW - 901_000),
+            "budgets": _section("budgets", {}),
+            "arvid_actions": _section("arvid_actions", {"items": [], "counts_24h": {}}),
+            "conversations": _section("conversations", {"conversations": []}),
+            "commitments": _section("commitments", {"decisions": [], "polls": [], "reminders": []}),
+            "people_activity": _section("people_activity", {"people": []}),
+        },
+        chat_id=chat_id,
+        revision=1,
+        updated_ms=NOW - 901_000,
+    )
+    store = GroupStateStore(tmp_path / "group-state.db")
+    try:
+        assert store.put(state, expected_revision=None)
+        store.record_rebuild_fingerprint("whatsapp", chat_id, (1, "baseline"), NOW - 901_000, 1)
+        settings = _settings(
+            reply_mode="on", writer_mode="on", reply_chats=(chat_id,),
+            writer_chats=(chat_id,), build_chats=(chat_id,), max_state_age_seconds=900,
+        )
+        reader_context = ReaderContext(
+            principal="synthetic-principal", is_owner=True,
+            channel="whatsapp", chat_id=chat_id, audience="group",
+        )
+        view_reader = GroupStateViewReader(
+            store=store, settings=settings, lull_ms=LULL, clock_ms=lambda: NOW
+        )
+        target = _target("synthetic-message")
+
+        for view in ("reply", "writer"):
+            _, before = view_reader.render(view, reader=reader_context, target=target)
+            assert before is not None and before.fallback == "stale"
+        assert store.verify_rebuild_fingerprint("whatsapp", chat_id, NOW - 30_000, 1)
+        original = store.get("whatsapp", chat_id)
+        assert original is not None and original.revision == 1
+
+        for view in ("reply", "writer"):
+            _, fresh = view_reader.render(view, reader=reader_context, target=target)
+            assert fresh is not None and fresh.fallback != "stale"
+            assert fresh.age_ms == 30_000
+            assert fresh.revision == 1
+        assert store.get("whatsapp", chat_id) == original
+
+        newer = store.merge_sections(
+            "whatsapp", chat_id,
+            {"presence": _section("presence", _presence(names=()), produced_at_ms=NOW - 901_000)},
+            updated_ms=NOW,
+        )
+        assert newer is not None and newer.revision == 2
+        for view in ("reply", "writer"):
+            _, no_old_verification = view_reader.render(view, reader=reader_context, target=target)
+            assert no_old_verification is not None and no_old_verification.fallback == "stale"
+    finally:
+        store.close()
 
 
 def test_reader_off_does_not_touch_store() -> None:

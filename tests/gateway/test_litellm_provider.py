@@ -60,6 +60,65 @@ async def test_openrouter_requires_parameters_only_for_json_schema(
         assert captured["temperature"] == 0.0
 
 
+@pytest.mark.asyncio
+async def test_direct_provider_chat_logs_usage_once_without_prompt_text(monkeypatch):
+    from loguru import logger
+
+    records: list[str] = []
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        return SimpleNamespace(
+            choices=[SimpleNamespace(
+                message=SimpleNamespace(content="answer", tool_calls=None), finish_reason="stop"
+            )],
+            usage=SimpleNamespace(
+                prompt_tokens=21, completion_tokens=5, total_tokens=26,
+                prompt_tokens_details=SimpleNamespace(cached_tokens=8),
+            ),
+        )
+
+    monkeypatch.setattr(litellm_provider, "acompletion", fake_acompletion)
+    sink = logger.add(lambda message: records.append(message.record["message"]), level="INFO")
+    try:
+        provider = litellm_provider.LiteLLMProvider(default_model="openai/test-model")
+        await provider.chat([{"role": "user", "content": "PRIVATE PROMPT"}])
+    finally:
+        logger.remove(sink)
+
+    assert len(records) == 1
+    assert records[0].startswith("model_call route=- model=openai/test-model ")
+    assert "prompt_tokens=21 cached_tokens=8 completion_tokens=5 latency_ms=" in records[0]
+    assert "PRIVATE" not in records[0]
+
+
+@pytest.mark.asyncio
+async def test_direct_provider_logs_null_usage_counts_as_missing(monkeypatch):
+    from loguru import logger
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        return SimpleNamespace(
+            choices=[SimpleNamespace(
+                message=SimpleNamespace(content="answer", tool_calls=None), finish_reason="stop"
+            )],
+            usage=SimpleNamespace(
+                prompt_tokens=None, completion_tokens=None, total_tokens=None,
+                prompt_tokens_details=None,
+            ),
+        )
+
+    monkeypatch.setattr(litellm_provider, "acompletion", fake_acompletion)
+    records: list[str] = []
+    sink = logger.add(lambda message: records.append(message.record["message"]), level="INFO")
+    try:
+        provider = litellm_provider.LiteLLMProvider(default_model="openai/test-model")
+        await provider.chat([{"role": "user", "content": "x"}])
+    finally:
+        logger.remove(sink)
+
+    assert len(records) == 1
+    assert "prompt_tokens=- cached_tokens=- completion_tokens=- latency_ms=" in records[0]
+
+
 @pytest.mark.parametrize("native_finish_reason", ["stop", "length", "content_filter"])
 def test_empty_completion_keeps_error_status_and_native_finish_reason(native_finish_reason):
     provider = litellm_provider.LiteLLMProvider(default_model="openai/gpt-6-luna")

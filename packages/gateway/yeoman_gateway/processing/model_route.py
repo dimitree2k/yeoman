@@ -241,6 +241,7 @@ class RouteClient:
     async def _call_target(
         target: _RouteTarget,
         *,
+        route: str,
         messages: list[dict[str, str]],
         max_tokens: int,
         response_format: dict[str, Any] | None,
@@ -261,6 +262,7 @@ class RouteClient:
             reasoning=target.reasoning,
             response_format=response_format,
             max_retries=max_retries,
+            route=route,
         )
         limit_ms = target.timeout_ms if timeout_ms is None else int(timeout_ms)
         if limit_ms > 0:
@@ -290,9 +292,11 @@ class RouteClient:
         started = time.monotonic()
         last_error: RouteCallError | None = None
         for index, target in enumerate(self._attempt_targets()):
+            attempt_started = time.monotonic()
             try:
                 response = await self._call_target(
                     target,
+                    route=self.route_key,
                     messages=messages,
                     max_tokens=max_tokens,
                     response_format=response_format,
@@ -321,6 +325,23 @@ class RouteClient:
                 )
                 continue
             finish_reason = str(getattr(response, "finish_reason", "") or "")
+            raw_usage = getattr(response, "usage", None) or {}
+            usage = {
+                str(key): int(value)
+                for key, value in dict(raw_usage).items()
+                if isinstance(value, int) and not isinstance(value, bool)
+            }
+            latency_ms = int((time.monotonic() - attempt_started) * 1000)
+            logger.info(
+                "model_call route={} model={} prompt_tokens={} cached_tokens={} "
+                "completion_tokens={} latency_ms={}",
+                self.route_key,
+                target.model,
+                usage.get("prompt_tokens", "-"),
+                usage.get("cached_tokens", "-"),
+                usage.get("completion_tokens", "-"),
+                latency_ms,
+            )
             if finish_reason == "error":
                 last_error = RouteCallError("provider_error")
                 logger.debug(
@@ -329,12 +350,6 @@ class RouteClient:
                     target.profile_name,
                 )
                 continue
-            raw_usage = getattr(response, "usage", None) or {}
-            usage = {
-                str(key): int(value)
-                for key, value in dict(raw_usage).items()
-                if isinstance(value, int) and not isinstance(value, bool)
-            }
             return RouteReply(
                 content=str(getattr(response, "content", "") or ""),
                 usage=usage,

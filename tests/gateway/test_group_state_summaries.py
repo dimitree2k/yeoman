@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import statistics
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -888,6 +890,430 @@ async def test_summaries_chat_list_skips_unlisted_managed_chats(tmp_path) -> Non
             await asyncio.gather(*tasks)
         assert summarizer.calls == 0
         assert service.managed_chats()  # the chat is still managed, only not summarized
+    finally:
+        store.close()
+        projector.close()
+
+
+@pytest.mark.asyncio
+async def test_idle_summary_checks_fingerprint_without_reading_conversations(tmp_path, monkeypatch):
+    projector = FakeProjector()
+    store = GroupStateStore(tmp_path / "idle.db")
+    now = int(datetime(2026, 11, 4, 12, tzinfo=timezone.utc).timestamp() * 1000)
+    runner = _summarizer(store, projector, FakeRoute([]), now_ms=now)
+    reads = 0
+    original = runner._read_conversations
+
+    async def read(*args):
+        nonlocal reads
+        reads += 1
+        return await original(*args)
+
+    monkeypatch.setattr(runner, "_read_conversations", read)
+    try:
+        assert (await runner.run("whatsapp", CHAT, now_ms=now)).outcome == "idle"
+        assert (await runner.run("whatsapp", CHAT, now_ms=now + 35_000)).outcome == "idle"
+        assert reads == 1
+        # A restart has no trusted baseline.
+        fresh = _summarizer(store, projector, FakeRoute([]), now_ms=now)
+        await fresh.run("whatsapp", CHAT, now_ms=now + 36_000)
+        assert projector.calls == 5  # first check + scan, skipped check, restart check + scan
+    finally:
+        store.close()
+        projector.close()
+
+
+@pytest.mark.asyncio
+async def test_summary_baseline_does_not_cover_message_arriving_during_pass(tmp_path, monkeypatch):
+    projector = FakeProjector()
+    store = GroupStateStore(tmp_path / "during-pass.db")
+    now = int(datetime(2026, 11, 4, 12, tzinfo=timezone.utc).timestamp() * 1000)
+    runner = _summarizer(store, projector, FakeRoute([]), now_ms=now)
+    reads = 0
+    original_read = runner._read_conversations
+    original_pass = runner._run_pass
+    arrived = False
+
+    async def read(*args):
+        nonlocal reads
+        reads += 1
+        return await original_read(*args)
+
+    async def pass_then_arrive(*args, **kwargs):
+        nonlocal arrived
+        result = await original_pass(*args, **kwargs)
+        if not arrived:
+            projector.add_message(
+                "arrived-during-pass", text="synthetic", sent_ms=now + 1,
+                sender="synthetic-contact",
+            )
+            arrived = True
+        return result
+
+    monkeypatch.setattr(runner, "_read_conversations", read)
+    monkeypatch.setattr(runner, "_run_pass", pass_then_arrive)
+    try:
+        await runner.run("whatsapp", CHAT, now_ms=now)
+        await runner.run("whatsapp", CHAT, now_ms=now + 35_000)
+        assert reads == 2
+    finally:
+        store.close()
+        projector.close()
+
+
+@pytest.mark.asyncio
+async def test_summary_window_change_rebases_before_skipping(tmp_path, monkeypatch):
+    projector = FakeProjector()
+    store = GroupStateStore(tmp_path / "window-change.db")
+    now = int(datetime(2026, 11, 4, 12, tzinfo=timezone.utc).timestamp() * 1000)
+    projector.add_message(
+        "outside-old-window", text="synthetic", sent_ms=now - 48 * 3_600_000,
+        sender="synthetic-contact",
+    )
+    runner = _summarizer(store, projector, FakeRoute([]), now_ms=now)
+    reads = 0
+    original = runner._read_conversations
+
+    async def read(*args):
+        nonlocal reads
+        reads += 1
+        return await original(*args)
+
+    monkeypatch.setattr(runner, "_read_conversations", read)
+    try:
+        await runner.run("whatsapp", CHAT, now_ms=now)
+        runner._group_state_settings.window_hours = 72
+        await runner.run("whatsapp", CHAT, now_ms=now + 35_000)
+        assert reads == 2
+    finally:
+        store.close()
+        projector.close()
+
+
+@pytest.mark.asyncio
+async def test_summary_skip_wakes_at_lull_and_history_changes(tmp_path, monkeypatch):
+    projector = FakeProjector()
+    store = GroupStateStore(tmp_path / "lull.db")
+    now = int(datetime(2026, 11, 4, 12, tzinfo=timezone.utc).timestamp() * 1000)
+    projector.add_message("synthetic-1", text="synthetic", sent_ms=now, sender="synthetic-contact")
+    runner = _summarizer(store, projector, FakeRoute([]), now_ms=now)
+    reads = 0
+    original = runner._read_conversations
+
+    async def read(*args):
+        nonlocal reads
+        reads += 1
+        return await original(*args)
+
+    monkeypatch.setattr(runner, "_read_conversations", read)
+    try:
+        await runner.run("whatsapp", CHAT, now_ms=now)
+        await runner.run("whatsapp", CHAT, now_ms=now + 35_000)
+        assert reads == 1
+        await runner.run("whatsapp", CHAT, now_ms=now + 25 * 60_000)
+        assert reads == 2
+        for index, kind in enumerate(("edit", "delete", "reaction")):
+            projector.db.execute(
+                "INSERT INTO message_events(event_id,kind,channel,chat_id,target_message_id,"
+                "actor_basis,occurred_ms,time_certainty,payload_json,provenance,source_refs)"
+                " VALUES (?,?,'whatsapp',?,'synthetic-1','unknown',?,'native','{}','native','[]')",
+                (f"synthetic-event-{index}", kind, CHAT, now + 26 * 60_000 + index),
+            )
+            projector.db.commit()
+            await runner.run("whatsapp", CHAT, now_ms=now + 26 * 60_000 + index)
+            assert reads == 3 + index
+    finally:
+        store.close()
+        projector.close()
+
+
+def test_chat_change_fingerprint_tracks_late_events_and_chat_isolation():
+    projector = FakeProjector()
+    snapshot = HistorySnapshot(1, (), projector.db)
+    queries = HistoryQueries(snapshot)
+    try:
+        initial = queries.chat_change_fingerprint(CHAT, since_ms=0)
+        projector.add_message("synthetic-message", text="synthetic", sent_ms=1,
+                              sender="synthetic-contact")
+        message = queries.chat_change_fingerprint(CHAT, since_ms=0)
+        assert message != initial
+        projector.add_message("other-message", text="synthetic", sent_ms=1,
+                              sender="synthetic-contact", chat_id="other-group@g.us")
+        assert queries.chat_change_fingerprint(CHAT, since_ms=0) == message
+        for kind in ("edit", "delete", "reaction"):
+            projector.db.execute(
+                "INSERT INTO message_events(event_id,kind,channel,chat_id,target_message_id,"
+                "actor_basis,occurred_ms,time_certainty,payload_json,provenance,source_refs)"
+                " VALUES (?,?,'whatsapp',?,'synthetic-message','unknown',NULL,'unknown','{}','native','[]')",
+                (f"synthetic-{kind}", kind, CHAT),
+            )
+            changed = queries.chat_change_fingerprint(CHAT, since_ms=0)
+            assert changed != message
+            message = changed
+        projector.db.execute("DELETE FROM message_events WHERE kind='reaction'")
+        assert queries.chat_change_fingerprint(CHAT, since_ms=0) != message
+        snapshot.generation = 2
+        assert queries.chat_change_fingerprint(CHAT, since_ms=0) != initial
+    finally:
+        projector.close()
+
+
+@pytest.mark.asyncio
+async def test_summary_skip_calendar_future_and_fail_open(tmp_path, monkeypatch):
+    projector = FakeProjector()
+    store = GroupStateStore(tmp_path / "calendar.db")
+    # Midnight on Monday closes a week as well as resetting the daily budget.
+    now = int(datetime(2026, 11, 1, 23, 58, tzinfo=timezone.utc).timestamp() * 1000)
+    runner = _summarizer(store, projector, FakeRoute([]), now_ms=now)
+    reads = 0
+    original = runner._read_conversations
+
+    async def read(*args):
+        nonlocal reads
+        reads += 1
+        return await original(*args)
+
+    monkeypatch.setattr(runner, "_read_conversations", read)
+    try:
+        projector.add_message("future-message", text="synthetic", sent_ms=now + 60_000,
+                              sender="synthetic-contact")
+        await runner.run("whatsapp", CHAT, now_ms=now)
+        await runner.run("whatsapp", CHAT, now_ms=now + 35_000)
+        assert reads == 1
+        await runner.run("whatsapp", CHAT, now_ms=now + 60_000)
+        assert reads == 2
+        await runner.run("whatsapp", CHAT, now_ms=now + 120_000)
+        assert reads == 3
+        # An unknown fingerprint never reuses a completed baseline.
+        def broken(*args, **kwargs):
+            raise RuntimeError("synthetic failure")
+
+        monkeypatch.setattr(HistoryQueries, "chat_change_fingerprint", broken)
+        await runner.run("whatsapp", CHAT, now_ms=now + 121_000)
+        await runner.run("whatsapp", CHAT, now_ms=now + 122_000)
+        assert reads == 5
+    finally:
+        store.close()
+        projector.close()
+
+
+@pytest.mark.asyncio
+async def test_summary_budget_skips_reads_until_reset_and_failure_retries(tmp_path, monkeypatch):
+    projector = FakeProjector()
+    store = GroupStateStore(tmp_path / "budget-skip.db")
+    now = int(datetime(2026, 11, 4, 23, 59, tzinfo=timezone.utc).timestamp() * 1000)
+    projector.add_contact("synthetic-contact", "Synthetic participant")
+    _add_conversation(projector, "synthetic", start_ms=now - 3_600_000, count=4,
+                      sender="synthetic-contact")
+    _seed_state(store)
+    settings = _settings(summaries={"mode": "build", "minMessages": 4, "dailyPromptTokenCap": 0})
+    runner = _summarizer(store, projector, FakeRoute([]), now_ms=now, settings=settings)
+    reads = 0
+    original = runner._read_conversations
+
+    async def read(*args):
+        nonlocal reads
+        reads += 1
+        return await original(*args)
+
+    monkeypatch.setattr(runner, "_read_conversations", read)
+    try:
+        budget = await runner.run("whatsapp", CHAT, now_ms=now)
+        assert budget.outcome == "skipped_budget"
+        assert budget.next_due_ms == now + 60_000
+        await runner.run("whatsapp", CHAT, now_ms=now + 35_000)
+        assert reads == 1
+        await runner.run("whatsapp", CHAT, now_ms=now + 60_000)
+        assert reads == 2
+        # A non-budget failure has no completed baseline and retries on the next call.
+        settings.summaries.daily_prompt_token_cap = 100
+        runner = _summarizer(store, projector, FakeRoute(["invalid", "invalid"]),
+                             now_ms=now, settings=settings)
+        first = await runner.run("whatsapp", CHAT, now_ms=now)
+        assert first.outcome not in {"idle", "written", "skipped_budget"}
+        calls = projector.calls
+        await runner.run("whatsapp", CHAT, now_ms=now + 35_000)
+        assert projector.calls > calls + 1
+    finally:
+        store.close()
+        projector.close()
+
+
+def test_unchanged_committed_boundary_still_scans_only_bounded_indexes():
+    from yeoman_shared.raw_archive.records import SourceBoundary
+
+    projector = FakeProjector()
+    snapshot = HistorySnapshot(1, (SourceBoundary("whatsapp/synthetic.jsonl", 1, 10, "synthetic-prefix"),), projector.db)
+    queries = HistoryQueries(snapshot)
+    statements = []
+    projector.db.set_trace_callback(statements.append)
+    try:
+        initial = queries.chat_change_fingerprint(CHAT, since_ms=0)
+        scanned = len(statements)
+        assert scanned > 0
+        assert HistoryQueries(snapshot).chat_change_fingerprint(CHAT, since_ms=0) == initial
+        assert len(statements) > scanned  # no process-global digest cache
+        second_scan = len(statements)
+        # A committed source boundary change still performs an indexed scan.
+        snapshot.sources = (SourceBoundary("whatsapp/synthetic.jsonl", 2, 20, "synthetic-next-prefix"),)
+        queries.chat_change_fingerprint(CHAT, since_ms=0)
+        assert len(statements) > second_scan
+    finally:
+        projector.close()
+
+
+def test_fingerprint_detects_equal_size_backdated_replacement_and_uses_indexes():
+    projector = FakeProjector()
+    snapshot = HistorySnapshot(1, (), projector.db)
+    queries = HistoryQueries(snapshot)
+    try:
+        projector.add_message("synthetic-old", text="synthetic", sent_ms=1,
+                              sender="synthetic-contact")
+        previous = queries.chat_change_fingerprint(CHAT, since_ms=0)
+        projector.db.execute("DELETE FROM messages WHERE message_id='synthetic-old'")
+        projector.add_message("synthetic-new", text="synthetic", sent_ms=1,
+                              sender="synthetic-contact")
+        assert queries.chat_change_fingerprint(CHAT, since_ms=0) != previous
+        statements = []
+        projector.db.set_trace_callback(statements.append)
+        queries.chat_change_fingerprint(CHAT, since_ms=0)
+        projector.db.set_trace_callback(None)
+        plan = projector.db.execute("EXPLAIN QUERY PLAN " + statements[-1]).fetchall()
+        details = "\n".join(str(row[-1]) for row in plan)
+        assert "COVERING INDEX messages_chat_time" in details
+        assert "COVERING INDEX message_events_chat_time" in details
+        assert "SCAN message_events" not in details
+    finally:
+        projector.close()
+
+
+def test_chat_change_fingerprint_is_bounded_and_includes_unknown_time_events():
+    projector = FakeProjector()
+    snapshot = HistorySnapshot(1, (), projector.db)
+    queries = HistoryQueries(snapshot)
+    try:
+        projector.add_message("old-message", text="synthetic", sent_ms=10,
+                              sender="synthetic-contact")
+        projector.add_message("new-message", text="synthetic", sent_ms=101,
+                              sender="synthetic-contact")
+        for event_id, occurred_ms in (("old-event", 10), ("new-event", 101),
+                                      ("unknown-event", None)):
+            projector.db.execute(
+                "INSERT INTO message_events(event_id,kind,channel,chat_id,target_message_id,"
+                "actor_basis,occurred_ms,time_certainty,payload_json,provenance,source_refs)"
+                " VALUES (?,'reaction','whatsapp',?,'new-message','unknown',?,'unknown','{}','native','[]')",
+                (event_id, CHAT, occurred_ms),
+            )
+        projector.db.execute(
+            "INSERT INTO message_events(event_id,kind,channel,chat_id,target_message_id,"
+            "actor_basis,occurred_ms,time_certainty,payload_json,provenance,source_refs)"
+            " VALUES ('member-event','member_add','whatsapp',?,'new-message','unknown',"
+            "101,'native','{}','native','[]')",
+            (CHAT,),
+        )
+        projector.db.commit()
+
+        baseline = queries.chat_change_fingerprint(CHAT, since_ms=100)
+        projector.db.execute("DELETE FROM messages WHERE message_id='old-message'")
+        projector.db.execute("DELETE FROM message_events WHERE event_id='old-event'")
+        projector.db.commit()
+        assert queries.chat_change_fingerprint(CHAT, since_ms=100) == baseline
+
+        projector.db.execute("DELETE FROM message_events WHERE event_id='unknown-event'")
+        projector.db.commit()
+        assert queries.chat_change_fingerprint(CHAT, since_ms=100) != baseline
+
+        statements = []
+        projector.db.set_trace_callback(statements.append)
+        queries.chat_change_fingerprint(CHAT, since_ms=100)
+        projector.db.set_trace_callback(None)
+        plan = projector.db.execute("EXPLAIN QUERY PLAN " + statements[-1]).fetchall()
+        details = "\n".join(str(row[-1]) for row in plan)
+        assert "messages_chat_time" in details
+        assert "message_events_chat_time" in details
+        assert "SCAN message_events" not in details
+    finally:
+        projector.close()
+
+
+@pytest.mark.perf
+@pytest.mark.parametrize("window_days", [1, 7])
+def test_chat_change_fingerprint_cost_does_not_scale_with_old_chat_history(window_days: int):
+    projector = FakeProjector()
+    snapshot = HistorySnapshot(1, (), projector.db)
+    now_ms = int(datetime(2026, 11, 4, 12, tzinfo=timezone.utc).timestamp() * 1000)
+    since_ms = now_ms - window_days * 86_400_000
+    query = HistoryQueries(snapshot)
+
+    def measure() -> float:
+        samples = []
+        for _ in range(7):
+            started = time.perf_counter()
+            query.chat_change_fingerprint(CHAT, since_ms=since_ms)
+            samples.append((time.perf_counter() - started) * 1000)
+        return statistics.median(samples)
+
+    try:
+        projector.db.executemany(
+            "INSERT INTO messages(message_id,channel,chat_id,native_message_id,sender_contact_id,"
+            "sender_identifier,sender_basis,direction,sent_ms,time_certainty,text,media_json,"
+            "reply_to_native_id,mentions_json,provenance,source_refs)"
+            " VALUES (?,'whatsapp',?,'synthetic',NULL,NULL,'unknown','in',?,'native','synthetic',"
+            "NULL,NULL,NULL,'native','[]')",
+            ((f"recent-{index}", CHAT, now_ms - index) for index in range(500)),
+        )
+        projector.db.executemany(
+            "INSERT INTO message_events(event_id,kind,channel,chat_id,target_message_id,"
+            "actor_basis,occurred_ms,time_certainty,payload_json,provenance,source_refs)"
+            " VALUES (?,'reaction','whatsapp',?,NULL,'unknown',?,'native','{}','native','[]')",
+            ((f"recent-event-{index}", CHAT, now_ms - index) for index in range(500)),
+        )
+        projector.db.commit()
+        before_ms = measure()
+        projector.db.executemany(
+            "INSERT INTO messages(message_id,channel,chat_id,native_message_id,sender_contact_id,"
+            "sender_identifier,sender_basis,direction,sent_ms,time_certainty,text,media_json,"
+            "reply_to_native_id,mentions_json,provenance,source_refs)"
+            " VALUES (?,'whatsapp',?,'synthetic',NULL,NULL,'unknown','in',?,'native','synthetic',"
+            "NULL,NULL,NULL,'native','[]')",
+            ((f"old-{index}", CHAT, since_ms - index - 1) for index in range(25_000)),
+        )
+        projector.db.executemany(
+            "INSERT INTO message_events(event_id,kind,channel,chat_id,target_message_id,"
+            "actor_basis,occurred_ms,time_certainty,payload_json,provenance,source_refs)"
+            " VALUES (?,'reaction','whatsapp',?,NULL,'unknown',?,'native','{}','native','[]')",
+            ((f"old-event-{index}", CHAT, since_ms - index - 1) for index in range(25_000)),
+        )
+        projector.db.commit()
+        after_ms = measure()
+        print(
+            f"bounded fingerprint {window_days}d median: "
+            f"before={before_ms:.3f}ms after={after_ms:.3f}ms"
+        )
+        assert after_ms < 10, f"bounded fingerprint took {after_ms:.2f} ms"
+        assert after_ms < max(before_ms * 5, 5), "old chat history materially increased query time"
+    finally:
+        projector.close()
+
+
+@pytest.mark.asyncio
+async def test_summary_scheduler_does_not_delay_known_budget_reset(tmp_path):
+    now = int(datetime(2026, 11, 4, 23, 59, tzinfo=timezone.utc).timestamp() * 1000)
+    store = GroupStateStore(tmp_path / "scheduler-deadline.db")
+    projector = FakeProjector()
+
+    class BudgetSummarizer:
+        async def run(self, *args, **kwargs):
+            return SimpleNamespace(outcome="skipped_budget", next_due_ms=now + 60_000)
+
+    service = GroupStateService(
+        store=store, registry=ContributorRegistry(), settings=_settings(),
+        history_projector=projector, sources=SourceReaders(),
+        clock_ms=lambda: now, summarizer=BudgetSummarizer(),
+    )
+    try:
+        await service._run_summary(("whatsapp", CHAT), asyncio.Lock())
+        assert service._summary_retry_after[("whatsapp", CHAT)] == now + 60_000
     finally:
         store.close()
         projector.close()

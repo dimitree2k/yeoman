@@ -28,6 +28,36 @@ from .views import (
     select_turn_people,
 )
 
+# Sections read by the long-term-only arm. The guard checks presence and budgets,
+# and both people/past rendering use the current conversations to select context.
+LONG_TERM_VIEW_SECTION_KEYS = frozenset({"presence", "budgets", "conversations"})
+
+
+def consumed_section_keys(config: GroupStateViewConfig) -> frozenset[str] | None:
+    """Return this live view's explicit section reads; ``None`` means scan all.
+
+    A state-enabled view calls ``_derived_items``, which scans every stored section
+    for derived items. Treat that path as consuming every contributor key so a new
+    contributor remains live by default.
+    """
+    if config.mode not in {"off", "shadow", "on"}:
+        raise ValueError("unknown group-state view mode")
+    state_mode = getattr(config, "state", "on")
+    past_mode = getattr(config, "past", "off")
+    people_mode = getattr(config, "people", "off")
+    if state_mode not in {"on", "off"} or past_mode not in {"on", "off"}:
+        raise ValueError("unknown group-state view section switch")
+    if people_mode not in {"on", "off"}:
+        raise ValueError("unknown group-state people switch")
+    if config.mode == "off":
+        return frozenset()
+    if state_mode != "off":
+        return None
+    keys = set(LONG_TERM_VIEW_SECTION_KEYS)
+    if past_mode == "on":
+        keys.add("past")
+    return frozenset(keys)
+
 
 def _default_clock_ms() -> int:
     return int(time.time() * 1000)
@@ -128,6 +158,15 @@ class GroupStateViewReader:
             )
             return None, None
         state_read_ms = int((time.perf_counter() - read_started) * 1000)
+        verified_ms: int | None = None
+        if state is not None:
+            freshness = getattr(self._store, "freshness_ms", None)
+            if callable(freshness):
+                try:
+                    value = freshness(reader.channel, reader.chat_id, state.revision)
+                    verified_ms = int(value) if value is not None else None
+                except Exception:  # noqa: BLE001 - optional freshness must not break the view
+                    verified_ms = None
 
         render_started = time.perf_counter()
         try:
@@ -147,6 +186,7 @@ class GroupStateViewReader:
                 people_names=people_names,
                 past=past,
                 with_state=getattr(config, "state", "on") != "off",
+                verified_ms=verified_ms,
             )
         except Exception:  # noqa: BLE001 - a renderer bug means today's prompt
             self._log(

@@ -238,6 +238,7 @@ def _guard_state(
     now_ms: int,
     max_age_ms: int,
     quiet_stale_ok: bool,
+    verified_ms: int | None = None,
 ) -> tuple[str | None, int | None]:
     """The shared reader/dm/required-section/staleness gate; ``(fallback, age_ms)``."""
     if state is None:
@@ -249,6 +250,8 @@ def _guard_state(
     if any(key not in state.sections for key in REQUIRED_SECTIONS):
         return "no_state", None
     age_ms = state.required_age_ms(now_ms, REQUIRED_SECTIONS)
+    if age_ms is not None and verified_ms is not None:
+        age_ms = min(age_ms, max(0, int(now_ms) - int(verified_ms)))
     if age_ms is None:
         return "no_state", None
     if age_ms > max_age_ms and not (quiet_stale_ok and not _chat_active(state, now_ms)):

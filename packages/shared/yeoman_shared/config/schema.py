@@ -1152,6 +1152,8 @@ class GroupStateConfig(BaseModel):
     chats: list[str] = Field(default_factory=list)
     min_interval_seconds: int = Field(default=30, alias="minIntervalSeconds", ge=1)
     rebuild_every_seconds: int = Field(default=600, alias="rebuildEverySeconds", ge=1)
+    shadow_rebuild_seconds: int = Field(default=3600, alias="shadowRebuildSeconds", ge=1)
+    idle_rebuild_seconds: int = Field(default=3600, alias="idleRebuildSeconds", ge=1)
     window_hours: int = Field(default=24, alias="windowHours", ge=1, le=168)
     people_window_days: int = Field(default=7, alias="peopleWindowDays", ge=1, le=30)
     actions_limit: int = Field(default=20, alias="actionsLimit", ge=1, le=200)

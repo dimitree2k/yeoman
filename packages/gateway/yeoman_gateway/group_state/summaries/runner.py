@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, tzinfo
 from typing import Any, Protocol
 
@@ -43,6 +43,8 @@ from .prompt import (
     build_week_input,
 )
 
+# The summary section builder consumes summary items when summaries are enabled.
+CONSUMED_SECTION_KEYS = frozenset({"past"})
 SUMMARIES_KIND = "summaries"
 TTL_MS = 7 * 24 * 60 * 60 * 1000
 MAX_ATTEMPTS = 2
@@ -74,6 +76,7 @@ class SummaryRunOutcome:
     attempts: int
     prompt_tokens: int
     completion_tokens: int
+    next_due_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,12 +116,73 @@ class ConversationSummarizer:
         self._consciousness = consciousness
         self._clock = clock
         self._tz = tz
+        # Process-local only: a restart or unknown state always performs a full pass.
+        self._completed: dict[tuple[str, str], tuple[object, int, int, str, int]] = {}
+        self._skips: dict[tuple[str, str], int] = {}
+        self._history_due: dict[str, int] = {}
 
     @property
     def tz(self) -> tzinfo | None:
         return self._tz
 
     async def run(
+        self,
+        channel: str,
+        chat_id: str,
+        *,
+        lock: asyncio.Lock | None = None,
+        now_ms: int | None = None,
+    ) -> SummaryRunOutcome:
+        """Check history once before deciding whether the bounded pass can be idle."""
+        moment = int(now_ms) if now_ms is not None else int(self._clock() * 1000)
+        key = (channel, chat_id)
+        previous = self._completed.pop(key, None)
+        if previous is not None and previous[4] != self._summary_window_start(previous[1]):
+            previous = None  # window settings changed; force a pass with a fresh bound
+        since_ms = previous[4] if previous is not None else self._summary_window_start(moment)
+        fingerprint = None
+        try:
+            async with history_turn(self._history_projector) as snapshot:
+                fingerprint = HistoryQueries(snapshot).chat_change_fingerprint(
+                    chat_id, channel=channel, since_ms=since_ms
+                )
+        except Exception:  # noqa: BLE001 - uncertainty runs the existing pass
+            previous = None
+        if fingerprint is not None and previous is not None:
+            before, completed_ms, due_ms, outcome, _baseline_since_ms = previous
+            if fingerprint == before and completed_ms <= moment < due_ms:
+                self._completed[key] = previous
+                self._skips[key] = self._skips.get(key, 0) + 1
+                logger.debug("group_state_summaries_unchanged chat={}:{}", channel, chat_id)
+                return SummaryRunOutcome(
+                    "skipped_budget" if outcome == "skipped_budget" else "idle", 0, 0, 0, 0, 0,
+                    next_due_ms=due_ms,
+                )
+        baseline_since_ms = self._summary_window_start(moment)
+        baseline_fingerprint = fingerprint if since_ms == baseline_since_ms else None
+        if baseline_fingerprint is None:
+            try:
+                async with history_turn(self._history_projector) as snapshot:
+                    baseline_fingerprint = HistoryQueries(snapshot).chat_change_fingerprint(
+                        chat_id, channel=channel, since_ms=baseline_since_ms
+                    )
+            except Exception:  # noqa: BLE001 - uncertain pre-pass state gets no baseline
+                baseline_fingerprint = None
+        result = await self._run_pass(channel, chat_id, lock=lock, now_ms=moment)
+        due = result.next_due_ms
+        if result.outcome == "skipped_budget":
+            due = _next_midnight_ms(moment, self._tz)
+            result = replace(result, next_due_ms=due)
+        if baseline_fingerprint is not None and due is not None and result.outcome in {
+            "idle", "written", "skipped_budget"
+        }:
+            self._completed[key] = (
+                baseline_fingerprint, moment, due, result.outcome, baseline_since_ms
+            )
+        # Failures retain no baseline: the scheduler's existing cooldown is the retry time.
+        return result
+
+    async def _run_pass(
         self,
         channel: str,
         chat_id: str,
@@ -133,6 +197,8 @@ class ConversationSummarizer:
         any_written = False
         try:
             conversations = await self._read_conversations(chat_id, moment)
+            due_ms = self._next_due_ms(conversations, moment)
+            due_ms = min(due_ms, self._history_due.get(chat_id, due_ms))
             summarized = self._summarized_conversations(channel, chat_id)
             cursor_ms, cursor_id = self._cursor(channel, chat_id)
             pending = [
@@ -275,7 +341,7 @@ class ConversationSummarizer:
         outcome = "written" if any_written else "idle"
         logger.info(
             "group_state_summaries chat={}:{} outcome={} conversations={} weeks={}"
-            " attempts={} tokens={}",
+            " attempts={} tokens={} skips={}",
             channel,
             chat_id,
             outcome,
@@ -283,6 +349,7 @@ class ConversationSummarizer:
             weeks_written,
             attempts,
             prompt_tokens + completion_tokens,
+            self._skips.pop((channel, chat_id), 0),
         )
         return SummaryRunOutcome(
             outcome,
@@ -291,7 +358,29 @@ class ConversationSummarizer:
             attempts,
             prompt_tokens,
             completion_tokens,
+            next_due_ms=due_ms,
         )
+
+    def _summary_window_start(self, now_ms: int) -> int:
+        window_ms = max(1, int(getattr(self._group_state_settings, "window_hours", 24))) * 3_600_000
+        return now_ms - window_ms - 1
+
+    def _next_due_ms(self, conversations: Sequence[Conversation], now_ms: int) -> int:
+        # Calendar arithmetic in the configured timezone preserves DST boundaries.
+        moment = datetime.fromtimestamp(now_ms / 1000, self._tz)
+        midnight = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+        week_end = midnight + timedelta(days=7 - moment.weekday())
+        due = [int(week_end.timestamp() * 1000), _next_midnight_ms(now_ms, self._tz)]
+        lull_ms = max(1, int(getattr(self._consciousness, "lull_silence_minutes", 25))) * 60_000
+        window_ms = max(1, int(getattr(self._group_state_settings, "window_hours", 24))) * 3_600_000
+        for conversation in conversations:
+            if conversation.state != "ended":
+                due.append(conversation.last_ms + lull_ms)
+            # Moving the readable window can split an existing conversation without an event.
+            expiry = conversation.start_ms + window_ms + 1
+            if expiry > now_ms:
+                due.append(expiry)
+        return min(due)
 
     async def preview(
         self, channel: str, chat_id: str, *, now_ms: int | None = None
@@ -340,7 +429,14 @@ class ConversationSummarizer:
             burst_ms=max(1, int(getattr(consciousness, "burst_window_minutes", 15))) * 60_000,
         )
         async with history_turn(self._history_projector) as snapshot:
-            return read_conversations(HistoryQueries(snapshot), chat_id, now_ms, bounds)
+            queries = HistoryQueries(snapshot)
+            # Future-dated messages become readable by time alone.
+            future = queries._rows(
+                "SELECT min(sent_ms) AS due FROM messages WHERE channel='whatsapp'"
+                " AND chat_id=? AND sent_ms>?", (chat_id, now_ms),
+            )[0]["due"]
+            self._history_due[chat_id] = int(future) if future is not None else 2**63 - 1
+            return read_conversations(queries, chat_id, now_ms, bounds)
 
     async def _conversation_input(
         self, conversation: Conversation, chat_id: str, now_ms: int
@@ -823,6 +919,12 @@ def _token(value: Any) -> int:
         return max(0, int(value))
     except TypeError, ValueError:
         return 0
+
+
+def _next_midnight_ms(now_ms: int, tz: tzinfo | None) -> int:
+    moment = datetime.fromtimestamp(now_ms / 1000, tz)
+    midnight = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    return int((midnight + timedelta(days=1)).timestamp() * 1000)
 
 
 def _local_day_bounds(now_ms: int, tz: tzinfo | None) -> tuple[int, int]:

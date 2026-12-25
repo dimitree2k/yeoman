@@ -20,6 +20,7 @@ def test_config_default_off() -> None:
     assert cfg.processing.group_state.chats == []
     assert cfg.processing.group_state.min_interval_seconds == 30
     assert cfg.processing.group_state.rebuild_every_seconds == 600
+    assert cfg.processing.group_state.shadow_rebuild_seconds == 3600
     assert cfg.processing.group_state.window_hours == 24
     assert cfg.processing.group_state.people_window_days == 7
     assert cfg.processing.group_state.actions_limit == 20
@@ -35,6 +36,7 @@ def test_camel_case_keys_are_accepted() -> None:
                 "chats": ["whatsapp:group@g.us"],
                 "minIntervalSeconds": 45,
                 "rebuildEverySeconds": 900,
+                "shadowRebuildSeconds": 1800,
                 "windowHours": 12,
                 "peopleWindowDays": 3,
                 "actionsLimit": 10,
@@ -47,6 +49,7 @@ def test_camel_case_keys_are_accepted() -> None:
     assert cfg.chats == ["whatsapp:group@g.us"]
     assert cfg.min_interval_seconds == 45
     assert cfg.rebuild_every_seconds == 900
+    assert cfg.shadow_rebuild_seconds == 1800
     assert cfg.window_hours == 12
     assert cfg.people_window_days == 3
     assert cfg.actions_limit == 10
@@ -174,3 +177,12 @@ def test_summaries_config_defaults_off_and_round_trips() -> None:
     assert DEFAULT_MODEL_ROUTES[route] == "history_summaries"
     profile = DEFAULT_MODEL_PROFILES[DEFAULT_MODEL_ROUTES[route]]
     assert profile["provider"] == "deepseek" and "structured_output" not in profile
+
+
+def test_group_state_idle_rebuild_default_and_alias_round_trip() -> None:
+    settings = GroupStateConfig()
+    assert settings.idle_rebuild_seconds == 3600
+    configured = GroupStateConfig.model_validate({"idleRebuildSeconds": 120})
+    assert configured.idle_rebuild_seconds == 120
+    payload = convert_to_camel(settings.model_dump())
+    assert payload["idleRebuildSeconds"] == 3600

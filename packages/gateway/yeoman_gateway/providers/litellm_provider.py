@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import time
 from typing import Any
 
 import litellm
@@ -11,6 +12,12 @@ from loguru import logger
 
 from yeoman_gateway.providers.base import LLMProvider, LLMResponse, ToolCallRequest
 from yeoman_gateway.providers.registry import find_by_model, find_gateway
+
+
+def _logged_token_count(usage: dict[str, int], name: str) -> int | str:
+    """Return a numeric usage count or the log's explicit missing marker."""
+    value = usage.get(name)
+    return value if isinstance(value, int) and not isinstance(value, bool) else "-"
 
 
 class LiteLLMProvider(LLMProvider):
@@ -120,6 +127,7 @@ class LiteLLMProvider(LLMProvider):
         response_format: dict[str, Any] | None = None,
         timeout_seconds: float | None = None,
         max_retries: int | None = None,
+        route: str | None = None,
     ) -> LLMResponse:
         """
         Send a chat completion request via LiteLLM.
@@ -139,6 +147,7 @@ class LiteLLMProvider(LLMProvider):
         Returns:
             LLMResponse with content and/or tool calls.
         """
+        started = time.monotonic()
         model = self._resolve_model(model or self.default_model)
 
         kwargs: dict[str, Any] = {
@@ -206,6 +215,18 @@ class LiteLLMProvider(LLMProvider):
                     "temperature_sent": "temperature" in kwargs,
                     "max_tokens": max_tokens,
                 })
+            if route is None:
+                usage = parsed.usage
+                logger.info(
+                    "model_call route={} model={} prompt_tokens={} cached_tokens={} "
+                    "completion_tokens={} latency_ms={}",
+                    "-",
+                    model,
+                    _logged_token_count(usage, "prompt_tokens"),
+                    _logged_token_count(usage, "cached_tokens"),
+                    _logged_token_count(usage, "completion_tokens"),
+                    int((time.monotonic() - started) * 1000),
+                )
             return parsed
         except Exception as e:
             logger.error(

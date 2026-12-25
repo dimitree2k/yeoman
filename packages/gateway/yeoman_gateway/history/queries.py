@@ -24,11 +24,6 @@ Row = dict[str, Any]
 _ORDER = "sent_ms, message_id"
 _VISIBLE = "channel='whatsapp' AND deleted=0"
 
-
-
-
-
-
 def _name_tokens(value: str) -> tuple[str, ...]:
     normalized = unicodedata.normalize('NFKC', value).casefold()
     return tuple(re.findall(r"[^\W\d_]+|\d+", normalized, flags=re.UNICODE))
@@ -73,6 +68,48 @@ class HistoryQueries:
         cursor = self.snapshot.connection.execute(sql, parameters)
         columns = [item[0] for item in cursor.description]
         return [dict(zip(columns, row, strict=True)) for row in cursor]
+
+    def chat_change_fingerprint(
+        self, chat_id: str, *, since_ms: int, channel: str = "whatsapp"
+    ) -> tuple[int, str, str]:
+        """Fingerprint indexed message/event identities since an explicit bound.
+
+        Events with known timestamps before ``since_ms`` are outside this check,
+        including newly arriving events backdated before that bound. Callers retain
+        one fixed bound for each baseline and separately handle durable source edits,
+        deletes, and purges. No message body, reaction
+        payload, or current view is loaded; query cost follows the bounded identity
+        set rather than old chat history.
+        """
+        _time(since_ms)
+        if since_ms is None:
+            raise ValueError("since_ms must be an integer timestamp")
+        self.snapshot.assert_current(self.snapshot.generation)
+        event_kinds = (
+            "'reaction','edit','delete','member_add','member_remove','member_promote',"
+            "'member_demote','member_snapshot','group_subject','group_description'"
+        )
+        event_sql = (
+            "SELECT event_id,kind,occurred_ms,rowid FROM message_events"
+            " INDEXED BY message_events_chat_time WHERE channel=? AND chat_id=?"
+            f" AND kind IN ({event_kinds}) AND occurred_ms>=? UNION ALL "
+            "SELECT event_id,kind,occurred_ms,rowid FROM message_events"
+            " INDEXED BY message_events_chat_time WHERE channel=? AND chat_id=?"
+            f" AND kind IN ({event_kinds}) AND occurred_ms IS NULL"
+        )
+        rows = self._rows(
+            "SELECT (SELECT json_group_array(json_array(message_id,sent_ms,rowid))"
+            " FROM (SELECT message_id,sent_ms,rowid FROM messages INDEXED BY messages_chat_time"
+            " WHERE channel=? AND chat_id=? AND sent_ms>=? ORDER BY sent_ms,message_id)) AS messages,"
+            " (SELECT json_group_array(json_array(event_id,kind,rowid))"
+            f" FROM ({event_sql} ORDER BY kind,occurred_ms,event_id)) AS events",
+            (channel, chat_id, since_ms, channel, chat_id, since_ms, channel, chat_id),
+        )[0]
+        return (
+            self.snapshot.generation,
+            hashlib.sha256(rows["messages"].encode()).hexdigest(),
+            hashlib.sha256(rows["events"].encode()).hexdigest(),
+        )
 
     def content_fingerprint(self, message_id: str) -> str | None:
         rows = self._rows("SELECT * FROM messages_current WHERE message_id=? AND channel='whatsapp'", (message_id,))
