@@ -211,6 +211,7 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
         def check_runtime():
             if settings.runtime_budget_seconds is not None and time.monotonic() - started >= settings.runtime_budget_seconds:
                 raise SnapshotOverrunError('runtime_budget')
+        phase = 'prepare_find'
         try:
             # Find all candidate keys once, in bounded slices. The generation fence
             # keeps them valid while their evidence is then loaded a few at a time.
@@ -225,6 +226,7 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
                 found, cursor = await short_snapshot(worker, lambda snapshot, read=find: prepare(snapshot, read))
                 keys.extend(found)
             keys.sort()
+            phase = 'prepare_load'
             active = []
             for start in range(0, len(keys), PREPARE_PAGE_SIZE):
                 ids = tuple(message_id for _, message_id in keys[start:start + PREPARE_PAGE_SIZE])
@@ -243,7 +245,7 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
                 next((p.watermark for p in reversed(prepared) if p.evidence), prepared_after),
                 tuple(f for p in prepared for f in p.fingerprints))
         except SnapshotOverrunError as exc:
-            logger.warning('knowledge_consolidation snapshot_overrun phase=prepare reason={}', exc.reason)
+            logger.warning('knowledge_consolidation snapshot_overrun phase={} reason={}', phase, exc.reason)
             continue
         if not batch.evidence:
             def recompute(snapshot):

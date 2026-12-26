@@ -358,6 +358,39 @@ def test_live_pass_finds_candidates_once_then_loads_by_id(case, tmp_path, monkey
         store.close()
 
 
+@pytest.mark.parametrize(('method', 'phase'), [
+    ('candidate_page', 'prepare_find'), ('select', 'prepare_load')])
+def test_prepare_overrun_names_the_slow_step(case, tmp_path, monkeypatch, method, phase):
+    import yeoman_gateway.knowledge._consolidation_schedule as schedule
+    from yeoman_gateway.knowledge._history_capture import HistoryCaptureProducer
+    from yeoman_gateway.knowledge._history_upgrade import upgrade_history_knowledge
+    from yeoman_gateway.knowledge.api import KnowledgeService
+    from yeoman_gateway.knowledge.runtime import RuntimeKnowledgePolicy, RuntimeKnowledgeSources
+    pid = case.add_person('Synthetic A', ids=(('phone', '4915000000001'),))
+    add_messages(case, [pid], 24)
+    source = KnowledgeStore(tmp_path / 'v2.db')
+    source.set_meta('migration_complete', '1')
+    source.close()
+    upgrade_history_knowledge(source=tmp_path / 'v2.db', target=tmp_path / 'k.db')
+    store = KnowledgeStore(tmp_path / 'k.db', create=False)
+    worker, _ = worker_for(case, store)
+    worker._knowledge = KnowledgeService(store=store, workspace_id='synthetic', people=case.directory,
+        source_authority=RuntimeKnowledgeSources(), policy_authority=RuntimeKnowledgePolicy(engine=None))
+    worker.producer = HistoryCaptureProducer(worker._knowledge)
+    worker._cancel = threading.Event()
+    worker.consolidation_settings = ConsolidationConfig(mode='shadow', persons_per_night=1)
+    logs = []
+    monkeypatch.setattr(schedule.logger, 'warning', lambda text, *args: logs.append(text.format(*args)))
+    def overrun(self, *args, **kwargs):
+        raise SnapshotOverrunError()
+    monkeypatch.setattr(ConsolidationInputs, method, overrun)
+    try:
+        asyncio.run(run_live_pass(worker, now_ms=100000))
+        assert logs == [f'knowledge_consolidation snapshot_overrun phase={phase} reason=deadline']
+    finally:
+        store.close()
+
+
 def test_discovery_plan_uses_primary_and_automatic_join_indexes(case):
     from yeoman_gateway.knowledge._consolidation_discovery import DISCOVERY_SQL
     plan = case.hdb.execute('EXPLAIN QUERY PLAN ' + DISCOVERY_SQL,
