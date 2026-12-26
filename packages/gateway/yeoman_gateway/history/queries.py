@@ -59,6 +59,7 @@ class HistoryQueries:
     def __init__(self, snapshot: HistorySnapshot):
         self.snapshot = snapshot
         self._audiences: dict[str, EvidenceAudience] = {}
+        self._rosters: dict[tuple[str, int], EvidenceAudience] = {}
         self._membership_identifiers: dict[str, tuple[str, str, str] | None] = {}
         self._membership_participants: dict[tuple[str, ...], tuple[str, frozenset[str]]] = {}
         self._audience_state = (snapshot.generation, snapshot.connection.total_changes)
@@ -521,10 +522,32 @@ class HistoryQueries:
         }
         return next(iter(found)) if len(found) == 1 else None
 
+    def _refresh_audience_state(self) -> None:
+        """Forget remembered audiences if the snapshot closed or its rows changed."""
+        self.snapshot.assert_current(self.snapshot.generation)
+        state = (self.snapshot.generation, self.snapshot.connection.total_changes)
+        # Production snapshots are immutable; direct-SQL fixtures can change between reads.
+        if state != self._audience_state:
+            self._audiences.clear()
+            self._rosters.clear()
+            self._audience_state = state
+
     def members(self, *, chat_id: str, at_ms: int | None) -> EvidenceAudience:
+        """The proven roster of one chat at one moment, computed once per snapshot.
+
+        Every mention in a message asks for the same roster, and one computation parses
+        all roster events since the last snapshot before ``at_ms``.
+        """
         _time(at_ms)
         if at_ms is None:
             return EvidenceAudience.unknown()
+        self._refresh_audience_state()
+        key = (chat_id, at_ms)
+        if key not in self._rosters:
+            self._rosters[key] = self._members(chat_id, at_ms)
+        return self._rosters[key]
+
+    def _members(self, chat_id: str, at_ms: int) -> EvidenceAudience:
         if self._rows(
             "SELECT 1 FROM message_events WHERE channel='whatsapp' AND chat_id=?"
             " AND kind IN ('member_snapshot','member_add','member_remove')"
@@ -705,12 +728,7 @@ class HistoryQueries:
         return EvidenceAudience.known(set(members), snapshot_id=base[0]["event_id"])
 
     def audience(self, message_id: str) -> EvidenceAudience:
-        self.snapshot.assert_current(self.snapshot.generation)
-        state = (self.snapshot.generation, self.snapshot.connection.total_changes)
-        # Production snapshots are immutable; direct-SQL fixtures can change between reads.
-        if state != self._audience_state:
-            self._audiences.clear()
-            self._audience_state = state
+        self._refresh_audience_state()
         if message_id not in self._audiences:
             self._audiences[message_id] = self._audience(message_id)
         return self._audiences[message_id]

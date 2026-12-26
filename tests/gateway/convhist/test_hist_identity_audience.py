@@ -322,3 +322,42 @@ def test_members_query_count_is_bounded(case, monkeypatch):
     finally:
         db.set_trace_callback(None)
     assert len(statements) <= 20, len(statements)
+
+
+def test_mentions_of_one_message_read_the_group_roster_once(case):
+    """A message tagging many people re-read every later roster snapshot per tagged person."""
+    db, snapshot = case
+    phones = [f"{20000 + number}@s.whatsapp.net" for number in range(12)]
+    for number, phone in enumerate(phones):
+        contact(db, f"member-{number}")
+        identifier(db, f"member-{number}", phone)
+    for number in range(5):
+        roster(db, f"roster-{number}", ms=100 + number * 10, participants=[[p] for p in phones])
+    message(db, "tagging", ms=105)
+    q = queries(snapshot)
+    statements = []
+    db.set_trace_callback(statements.append)
+    try:
+        assert [q.mention(p, chat_id="g@g.us", at_ms=105) for p in phones] == phones
+        assert len(q.audience("tagging").members) == len(phones)
+    finally:
+        db.set_trace_callback(None)
+    assert len([s for s in statements if "SELECT * FROM message_events" in s]) == 1
+    # Another moment or chat is a different roster, and changed rows are never served stale.
+    assert q.members(chat_id="other@g.us", at_ms=105).status == "unknown"
+    assert q.members(chat_id="g@g.us", at_ms=99).status == "unknown"
+    event(db, "leave", "member_remove", 103, {"participants": [[phones[0]]]})
+    assert q.mention(phones[0], chat_id="g@g.us", at_ms=105) is None
+    assert q.mention(phones[1], chat_id="g@g.us", at_ms=105) == phones[1]
+
+
+def test_closed_snapshot_never_serves_a_remembered_roster(case):
+    from yeoman_gateway.history.live import HistoryPaused
+
+    db, snapshot = case
+    roster(db)
+    q = queries(snapshot)
+    assert q.members(chat_id="g@g.us", at_ms=110).status == "known"
+    snapshot.close()
+    with pytest.raises(HistoryPaused):
+        q.members(chat_id="g@g.us", at_ms=110)
