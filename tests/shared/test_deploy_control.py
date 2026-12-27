@@ -44,10 +44,11 @@ def test_status_text(tmp_path: Path) -> None:
     assert "no automatic deploy" in deploy_control.status_text(state)
     state.write_text(json.dumps({
         "live": "a" * 40, "live_kind": "main", "live_at": "now", "good": "b" * 40,
-        "held": "c" * 40,
+        "held": "c" * 40, "goods": ["b" * 40, "d" * 40],
     }))
     text = deploy_control.status_text(state)
     assert "aaaaaaaaaa (main" in text and "bbbbbbbbbb" in text and "Held" in text
+    assert "Restore points (newest first): bbbbbbbbbb, dddddddddd" in text
 
 
 def test_start_deploy_unit_runs_systemd_run(tmp_path: Path, monkeypatch) -> None:

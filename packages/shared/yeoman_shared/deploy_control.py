@@ -98,6 +98,8 @@ def status_text(state_path: Path | None = None) -> str:
     lines = [
         f"Live: {state.get('live', '?')[:10]} ({state.get('live_kind', '?')}, {state.get('live_at', '?')})",
         f"Last good: {state.get('good', '?')[:10]}",
+        "Restore points (newest first): "
+        + (", ".join(sha[:10] for sha in state.get("goods") or []) or "none"),
         f"Auto-deploy: {auto}",
     ]
     if state.get("held"):
