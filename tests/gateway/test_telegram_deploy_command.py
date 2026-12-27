@@ -38,10 +38,32 @@ def channel(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
-async def test_owner_restore_starts_the_restore(channel) -> None:
+async def test_owner_restore_asks_then_starts(channel) -> None:
     ch, replies, handled = channel
     await ch._on_deploy_command(_update("/restore"), None)
-    assert handled == ["restore"] and replies == ["ok restore"]
+    await ch._on_deploy_command(_update("/restore_yes"), None)
+    assert handled == ["confirm_restore", "restore"]
+    assert replies == ["ok confirm_restore", "ok restore"]
+
+
+@pytest.mark.asyncio
+async def test_owner_menu_is_scoped_to_the_owner_chat(channel) -> None:
+    from types import SimpleNamespace
+
+    ch, _, _ = channel
+    calls: list[tuple[list, object]] = []
+
+    async def set_my_commands(commands, scope=None):
+        calls.append((commands, scope))
+
+    ch._app = SimpleNamespace(bot=SimpleNamespace(set_my_commands=set_my_commands))
+    await ch._register_owner_menu()
+    assert len(calls) == 1
+    commands, scope = calls[0]
+    assert scope.chat_id == 123
+    names = [c.command for c in commands]
+    assert {"start", "help", "deploy_status", "restore", "deploy"} <= set(names)
+    assert "restore_yes" not in names
 
 
 @pytest.mark.asyncio
