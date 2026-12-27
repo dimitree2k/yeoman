@@ -296,3 +296,19 @@ async def test_evaluator_respects_rate_limit(tmp_path: Path) -> None:
     evaluator = TriggerEvaluator(runbooks=[rb], on_triggered=callback, lock_manager=LockManager(), circuit_breaker=CircuitBreaker(), rate_limiter=rl, causal_detector=CausalChainDetector(), maintenance=MaintenanceManager(), state=OverseerState())
     await evaluator.tick()
     callback.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_health_runbooks_stay_quiet_while_a_deploy_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = {"monotonic": 1_000.0}
+    monkeypatch.setattr(evaluator_module.time, "monotonic", lambda: clock["monotonic"])
+    rb = parse_runbook(_write_runbook(tmp_path))
+    callback = AsyncMock()
+    deploying = {"now": True}
+    evaluator = TriggerEvaluator(runbooks=[rb], on_triggered=callback, lock_manager=LockManager(), circuit_breaker=CircuitBreaker(), rate_limiter=RateLimiter(), causal_detector=CausalChainDetector(), maintenance=MaintenanceManager(), state=OverseerState(), deploy_running=lambda: deploying["now"])
+    await evaluator.tick()
+    callback.assert_not_called()
+    deploying["now"] = False
+    clock["monotonic"] += 3600
+    await evaluator.tick()
+    callback.assert_called_once()
