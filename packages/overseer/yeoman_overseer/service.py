@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import sdnotify
 
@@ -119,6 +120,7 @@ class OverseerService:
     _stop_event: asyncio.Event = field(default_factory=asyncio.Event)
     _sd_notifier: sdnotify.SystemdNotifier = field(default_factory=sdnotify.SystemdNotifier)
     _last_tick_done: float = 0.0
+    _telegram_commands: Any = None
     run_dir: Path | None = None
 
     async def init(self) -> None:
@@ -187,6 +189,7 @@ class OverseerService:
         # Build comms channels from config
         channels = self._build_comms_channels(raw_config, raw_policy)
         self._comms = CascadingComms(channels=channels, local_log=True)
+        self._telegram_commands = self._build_telegram_fallback(raw_config, raw_policy)
 
         tool_ctx = ToolContext(
             yeoman_home=yeoman_home,
@@ -219,6 +222,7 @@ class OverseerService:
         self._sd_notifier.notify("READY=1")
         self._last_tick_done = time.monotonic()
         watchdog_task = asyncio.create_task(self._watchdog_loop())
+        fallback_task = asyncio.create_task(self._telegram_fallback_loop())
         await self._announce_recovery()
         last_hourly_reset = time.monotonic()
         last_daily_reset = time.monotonic()
@@ -258,7 +262,8 @@ class OverseerService:
                     pass
         finally:
             watchdog_task.cancel()
-            await asyncio.gather(watchdog_task, return_exceptions=True)
+            fallback_task.cancel()
+            await asyncio.gather(watchdog_task, fallback_task, return_exceptions=True)
             await self.stop()
 
     def _watchdog_alive(self) -> bool:
@@ -378,6 +383,32 @@ class OverseerService:
             )
 
         return channels
+
+    @staticmethod
+    def _build_telegram_fallback(config: dict, policy: dict) -> Any:
+        """Owner /restore and /deploy on Telegram while the Gateway is down."""
+        import os
+
+        from yeoman_shared.deploy_control import telegram_owner_ids
+
+        from yeoman_overseer.comms.telegram_commands import TelegramFallbackCommands
+
+        tg_config = config.get("channels", {}).get("telegram", {})
+        token = (tg_config.get("token") or "").strip() or os.environ.get(
+            "TELEGRAM_BOT_TOKEN", ""
+        ).strip()
+        owners = telegram_owner_ids(policy)
+        if not token or not owners:
+            return None
+        return TelegramFallbackCommands(token, owners)
+
+    async def _telegram_fallback_loop(self, interval_s: float = 20.0) -> None:
+        while self._telegram_commands is not None:
+            try:
+                await self._telegram_commands.tick()
+            except Exception:
+                logger.exception("Telegram fallback command check failed")
+            await asyncio.sleep(interval_s)
 
     @staticmethod
     def _create_sandbox():

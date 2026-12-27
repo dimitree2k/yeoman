@@ -327,6 +327,7 @@ class TelegramChannel(BaseChannel):
         self._app.add_handler(CommandHandler("start", self._on_start))
         self._app.add_handler(CommandHandler("reset", self._on_reset))
         self._app.add_handler(CommandHandler("help", self._on_help))
+        self._app.add_handler(CommandHandler(["restore", "deploy"], self._on_deploy_command))
 
         # Add message handler for text, photos, voice, documents
         self._app.add_handler(
@@ -533,6 +534,32 @@ class TelegramChannel(BaseChannel):
 
         logger.info(f"Session reset for {session_key} (cleared {msg_count} messages)")
         await self._reply_text(update, "🔄 Conversation history cleared. Let's start fresh!")
+
+    async def _on_deploy_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Owner ``/restore``, ``/deploy`` and ``/deploy status`` (private chat only).
+
+        Runs outside the message pipeline so it works while WhatsApp, History or the
+        model providers are broken. Anyone else gets no reply at all.
+        """
+        from yeoman_shared import deploy_control
+
+        message = update.message
+        user = update.effective_user
+        if message is None or user is None:
+            return
+        if not await self._archive_native_update(update, context):
+            return
+        owners = await asyncio.to_thread(deploy_control.telegram_owner_ids)
+        if not deploy_control.is_owner_private_chat(user.id, message.chat.type, owners):
+            logger.warning("telegram_deploy_command_refused user={}", user.id)
+            return
+        mode = deploy_control.parse_owner_command(message.text)
+        if mode is None:
+            await self._reply_text(update, "Usage: /restore, /deploy or /deploy status")
+            return
+        logger.info("telegram_deploy_command mode={}", mode)
+        reply = await asyncio.to_thread(deploy_control.handle_owner_command, mode)
+        await self._reply_text(update, reply)
 
     async def _on_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle /help command — show available commands."""

@@ -3,9 +3,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import json
+import os
 import shutil
 import subprocess
 import time
+from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -34,7 +40,64 @@ def deploy(
         raise typer.Exit(1)
 
     console.print(f"Source: {repo}")
+    with _deploy_lock(dry_run=dry_run):
+        _deploy(repo, dry_run=dry_run)
+        if not dry_run:
+            _record_manual_deploy(repo)
+    console.print("\n[bold green]yeoman deploy — ok[/bold green]")
 
+
+#: Set by ``ops/deploy/deploy.sh``, which holds the lock and keeps its own state.
+_LOCK_HELD_ENV = "YEOMAN_DEPLOY_LOCK_HELD"
+
+
+@contextlib.contextmanager
+def _deploy_lock(*, dry_run: bool) -> Iterator[None]:
+    """One deploy at a time: a second ``yeoman deploy`` waits for the first."""
+    if dry_run or os.environ.get(_LOCK_HELD_ENV) == "1":
+        yield
+        return
+    from yeoman_shared.utils.helpers import get_run_path
+
+    run_dir = get_run_path()
+    run_dir.mkdir(parents=True, exist_ok=True)
+    with open(run_dir / "deploy.lock", "a+") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            console.print("Another deploy is running; waiting for it to finish...")
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _record_manual_deploy(repo: Path) -> None:
+    """Tell the automatic deploy which commit a hand-run deploy put live."""
+    if os.environ.get(_LOCK_HELD_ENV) == "1":
+        return
+    from yeoman_shared.utils.helpers import get_yeoman_home
+
+    try:
+        sha = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        path = get_yeoman_home() / "data" / "ops" / "deploy" / "last-deploy.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({
+            "sha": sha,
+            "source": str(repo.resolve()),
+            "at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        }) + "\n")
+        tmp.replace(path)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        console.print(f"[yellow]Warning:[/yellow] could not record the deployed commit: {exc}")
+
+
+def _deploy(repo: Path, *, dry_run: bool) -> None:
     bridge_dir = repo / "packages" / "bridge"
     bridge_src = bridge_dir / "src"
     bridge_dist = bridge_dir / "dist"
@@ -143,8 +206,6 @@ def deploy(
     # Step 7: Post-deploy verification
     if not dry_run:
         _verify_deploy(bridge_src, bridge_dist)
-
-    console.print("\n[bold green]yeoman deploy — ok[/bold green]")
 
 
 def _stop_overseer_for_reinstall(*, systemctl: "Systemctl | None" = None) -> bool:

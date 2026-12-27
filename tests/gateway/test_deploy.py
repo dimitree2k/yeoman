@@ -334,3 +334,26 @@ def test_disabled_unit_is_left_alone(monkeypatch, capsys) -> None:
 
     assert systemctl.actions("restart") == []
     assert "not enabled" in capsys.readouterr().out
+
+
+def test_hand_run_deploy_records_the_commit_unless_the_script_runs_it(tmp_path: Path, monkeypatch) -> None:
+    import json
+
+    from yeoman_gateway.cli import deploy_commands
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit",
+         "-q", "--allow-empty", "-m", "x"], check=True,
+    )
+    monkeypatch.setenv("YEOMAN_HOME", str(tmp_path / "home"))
+    record = tmp_path / "home" / "data" / "ops" / "deploy" / "last-deploy.json"
+    monkeypatch.setenv("YEOMAN_DEPLOY_LOCK_HELD", "1")
+    deploy_commands._record_manual_deploy(repo)
+    assert not record.exists()
+    monkeypatch.delenv("YEOMAN_DEPLOY_LOCK_HELD")
+    deploy_commands._record_manual_deploy(repo)
+    data = json.loads(record.read_text())
+    assert data["source"] == str(repo.resolve()) and len(data["sha"]) == 40

@@ -213,21 +213,59 @@ class DeterministicExecutor:
         The run can deploy, and a deploy restarts this service; a child process
         would die with it, a separate transient unit keeps running.
         """
-        script = Path(target).expanduser()
-        if not script.is_file():
-            return ActionResult(success=False, detail=f"Log review script missing: {script}")
-        unit = f"yeoman-log-review-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        return await self._start_ops_unit(
+            script=target, args=(), unit_prefix="yeoman-log-review", timeout="2h",
+            label="Log review", alert_target="log-review",
+        )
+
+    async def _auto_deploy(self, *, target: str, **_: str) -> ActionResult:
+        """Start ``deploy.sh auto`` as a transient unit (it restarts this service).
+
+        The script is quiet when origin/main is already live; it sends its own
+        Telegram message for a deploy, a rollback or a skipped deploy.
+        """
+        if await self._unit_prefix_active("yeoman-deploy-"):
+            return ActionResult(success=True, detail="A deploy is already running")
+        return await self._start_ops_unit(
+            script=target, args=("auto",), unit_prefix="yeoman-deploy-auto", timeout="1h",
+            label="Auto-deploy", alert_target="auto-deploy",
+        )
+
+    @staticmethod
+    async def _unit_prefix_active(prefix: str) -> bool:
+        proc = await asyncio.create_subprocess_exec(
+            "systemctl", "--user", "list-units", "--state=active,activating",
+            "--no-legend", "--plain", f"{prefix}*",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdout, _ = await proc.communicate()
+        return bool(stdout.strip())
+
+    async def _start_ops_unit(
+        self,
+        *,
+        script: str,
+        args: tuple[str, ...],
+        unit_prefix: str,
+        timeout: str,
+        label: str,
+        alert_target: str,
+    ) -> ActionResult:
+        path = Path(script).expanduser()
+        if not path.is_file():
+            return ActionResult(success=False, detail=f"{label} script missing: {path}")
+        unit = f"{unit_prefix}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
         proc = await asyncio.create_subprocess_exec(
             "systemd-run", "--user", "--collect", f"--unit={unit}",
-            "--property=TimeoutStartSec=2h", "--nice=10", str(script),
+            f"--property=TimeoutStartSec={timeout}", "--nice=10", str(path), *args,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
         _, stderr = await proc.communicate()
         if proc.returncode != 0:
-            message = f"Log review did not start: {stderr.decode(errors='replace').strip()[:300]}"
-            await self._alert(target="log-review", message=message)
+            message = f"{label} did not start: {stderr.decode(errors='replace').strip()[:300]}"
+            await self._alert(target=alert_target, message=message)
             return ActionResult(success=False, detail=message)
-        return ActionResult(success=True, detail=f"Log review started as {unit}")
+        return ActionResult(success=True, detail=f"{label} started as {unit}")
 
     async def _verify_raw_archive(self, *, target: str, **_: str) -> ActionResult:
         from yeoman_shared.raw_archive.verify import verify_archive
@@ -303,5 +341,6 @@ _ACTION_REGISTRY = {
     "update_agent_clis": DeterministicExecutor._update_agent_clis,
     "log_digest": DeterministicExecutor._log_digest,
     "log_review": DeterministicExecutor._log_review,
+    "auto_deploy": DeterministicExecutor._auto_deploy,
     "noop": DeterministicExecutor._noop,
 }

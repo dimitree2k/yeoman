@@ -186,3 +186,55 @@ async def test_log_review_missing_script_fails(tmp_path: Path) -> None:
     executor = DeterministicExecutor(comms=None)  # type: ignore[arg-type]
     result = await executor.execute("log_review", target=str(tmp_path / "nope.sh"))
     assert not result.success
+
+
+@pytest.mark.asyncio
+async def test_auto_deploy_starts_a_transient_unit(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    script = tmp_path / "deploy.sh"
+    script.write_text("#!/bin/sh\n")
+    calls: list[tuple[str, ...]] = []
+
+    class _Proc:
+        returncode = 0
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"", b""
+
+    async def fake_exec(*args: str, **_: object) -> _Proc:
+        calls.append(args)
+        return _Proc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    executor = DeterministicExecutor(comms=None)  # type: ignore[arg-type]
+    result = await executor.execute("auto_deploy", target=str(script))
+    assert result.success, result.detail
+    assert calls[0][:3] == ("systemctl", "--user", "list-units")
+    assert calls[1][:3] == ("systemd-run", "--user", "--collect")
+    assert calls[1][-2:] == (str(script), "auto")
+
+
+@pytest.mark.asyncio
+async def test_auto_deploy_skips_while_a_deploy_runs(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    script = tmp_path / "deploy.sh"
+    script.write_text("#!/bin/sh\n")
+    calls: list[tuple[str, ...]] = []
+
+    class _Proc:
+        returncode = 0
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"yeoman-deploy-restore-1.service loaded active running\n", b""
+
+    async def fake_exec(*args: str, **_: object) -> _Proc:
+        calls.append(args)
+        return _Proc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    executor = DeterministicExecutor(comms=None)  # type: ignore[arg-type]
+    result = await executor.execute("auto_deploy", target=str(script))
+    assert result.success and "already running" in result.detail
+    assert len(calls) == 1

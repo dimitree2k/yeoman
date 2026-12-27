@@ -188,8 +188,8 @@ if [ "$AUTONOMY" = "auto-merge" ] && [ -n "$MERGED" ]; then
   "$REPO/ops/log-review/deploy-and-check.sh" $MERGED >> "$RUN_DIR/deploy.log" 2>&1
   case $? in
     0) SUMMARY="$SUMMARY"$'\n\n'"Deployed; smoke check passed." ;;
-    2) SUMMARY="$SUMMARY"$'\n\n'"⚠️ Deploy failed before the smoke check; the merged changes are not live. See $RUN_DIR/deploy.log" ;;
-    1) SUMMARY="$SUMMARY"$'\n\n'"⚠️ Smoke check failed; this run's merges were reverted and the revert deployed. See $RUN_DIR/deploy.log" ;;
+    2) SUMMARY="$SUMMARY"$'\n\n'"⚠️ Not deployed (auto-deploy off, CI red or the main checkout not clean); the merged changes are not live yet. See $RUN_DIR/deploy.log" ;;
+    1) SUMMARY="$SUMMARY"$'\n\n'"⚠️ Smoke check failed; the last good version was restored, this run's merges were reverted and the revert deployed. See $RUN_DIR/deploy.log" ;;
     *) SUMMARY="$SUMMARY"$'\n\n'"🔴 Smoke check failed and the revert did not complete. Needs a look: $RUN_DIR/deploy.log" ;;
   esac
 fi
