@@ -514,6 +514,70 @@ async def test_oversized_context_is_refused_before_the_provider_call() -> None:
     assert client.calls == []
 
 
+def _meme_offer(photo_chars: int = 400) -> dict[str, object]:
+    return {
+        "allowed_actions": ["silence", "react", "comment", "meme", "sticker"],
+        "meme_templates": [f"t{i}" for i in range(30)],
+        "meme_template_text": "\n".join(f"t{i}: template {i} ({'y' * 60}) (2 captions)" for i in range(30)),
+        "meme_photos": [{"id": "m2", "description": "p" * photo_chars}],
+        "meme_backgrounds": True,
+        "meme_budget_text": "Memes left this week: 2",
+    }
+
+
+@pytest.mark.asyncio
+async def test_meme_offer_is_dropped_before_required_evidence_is_refused() -> None:
+    """A long current source plus the meme offer: judged without memes, not silenced."""
+    client = _Client(_payload())
+    judge = ParticipationJudge(client=client, allowed_emojis=(EMOJI,), max_input_tokens=3500)
+    context = _context(
+        messages=[
+            {"event_id": "m1", "sender": "anna", "text": "voice note",
+             "media_summary": "transcript " + "w" * 4000},
+            {"event_id": "m2", "sender": "ben", "text": "x"},
+        ],
+        **_meme_offer(),
+    )
+    await judge.decide(_opportunity(), context)
+    system, user = client.calls[0][0]["content"], client.calls[0][1]["content"]
+    assert "[Meme options]" not in user
+    assert "Memes and stickers" not in system
+    assert "Allowed actions for this opportunity: silence, react, comment\n" in user
+    assert "w" * 4000 in user
+    assert context["meme_offer_status"] == "budget_dropped"
+    assert context["meme_offer_rendered_to_judge"] is False
+
+
+@pytest.mark.asyncio
+async def test_meme_offer_stays_when_it_fits() -> None:
+    client = _Client(_payload())
+    judge = ParticipationJudge(client=client, allowed_emojis=(EMOJI,))
+    context = _context(**_meme_offer())
+    await judge.decide(_opportunity(), context)
+    assert "[Meme options]" in client.calls[0][1]["content"]
+    assert "meme_offer_status" not in context
+    assert context["meme_offer_rendered_to_judge"] is True
+
+
+@pytest.mark.asyncio
+async def test_meme_offer_goes_only_after_earlier_messages() -> None:
+    """Earlier context still goes first; the meme offer is the last optional block."""
+    client = _Client(_payload())
+    judge = ParticipationJudge(client=client, allowed_emojis=(EMOJI,), max_input_tokens=3500)
+    earlier = [
+        {"event_id": f"e{i}", "sender": "cara", "text": "z" * 800} for i in range(6)
+    ]
+    context = _context(
+        messages=[*earlier, {"event_id": "m1", "sender": "anna", "text": "hi"},
+                  {"event_id": "m2", "sender": "ben", "text": "x"}],
+        current_source_ids=["m1", "m2"],
+        **_meme_offer(),
+    )
+    await judge.decide(_opportunity(), context)
+    assert "[Meme options]" in client.calls[0][1]["content"]
+    assert context["judge_dropped_entry_count"] >= 1
+
+
 @pytest.mark.asyncio
 async def test_output_token_budget_is_passed_to_the_client() -> None:
     client = _Client(_payload())

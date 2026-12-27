@@ -859,7 +859,7 @@ class ProcessingParticipationConfig(BaseModel):
     knowledge_enabled: bool = Field(default=False, alias="knowledgeEnabled")
     judge_timeout_seconds: float = Field(default=12.0, alias="judgeTimeoutSeconds", gt=0, le=60)
     judge_max_input_tokens: int = Field(
-        default=4000, alias="judgeMaxInputTokens", ge=512, le=16_000
+        default=8000, alias="judgeMaxInputTokens", ge=512, le=16_000
     )
     judge_max_output_tokens: int = Field(
         default=256, alias="judgeMaxOutputTokens", ge=64, le=4096

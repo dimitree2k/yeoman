@@ -774,7 +774,7 @@ class PolicyEngine:
                 getattr(participation_config, "judge_timeout_seconds", 12.0)
             ),
             judge_max_input_tokens=int(
-                getattr(participation_config, "judge_max_input_tokens", 4000)
+                getattr(participation_config, "judge_max_input_tokens", 8000)
             ),
             judge_max_output_tokens=int(
                 getattr(participation_config, "judge_max_output_tokens", 256)
