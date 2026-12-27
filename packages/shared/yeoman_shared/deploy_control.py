@@ -23,9 +23,25 @@ from typing import Any
 
 from yeoman_shared.utils.helpers import get_yeoman_home
 
-#: ``/restore``, ``/deploy``, ``/deploy status`` (optionally ``@botname``) -> script mode.
-_COMMAND = re.compile(r"^/(restore|deploy)(?:@\w+)?(?:\s+(status))?\s*$", re.IGNORECASE)
-_MODES = {("restore", None): "restore", ("deploy", None): "now", ("deploy", "status"): "status"}
+#: Owner commands -> script mode. A bare ``/restore`` or ``/deploy`` (one tap in the
+#: Telegram menu) only asks for confirmation; ``/restore_yes`` and ``/deploy_yes`` act.
+_COMMAND = re.compile(
+    r"^/(restore|deploy)(?:_(yes|status))?(?:@\w+)?(?:\s+(status))?\s*$", re.IGNORECASE
+)
+_MODES = {
+    ("restore", None): "confirm_restore",
+    ("restore", "yes"): "restore",
+    ("deploy", None): "confirm_now",
+    ("deploy", "yes"): "now",
+    ("deploy", "status"): "status",
+}
+
+#: The owner's command menu in the private chat (names allow no spaces).
+OWNER_MENU = (
+    ("deploy_status", "What is live, restore points"),
+    ("restore", "Go back to the last good version (asks first)"),
+    ("deploy", "Deploy origin/main now (asks first)"),
+)
 
 STARTED_REPLIES = {
     "restore": "⏪ Restore started: going back to the last version that passed the smoke check. "
@@ -39,7 +55,10 @@ def parse_owner_command(text: str | None) -> str | None:
     match = _COMMAND.match((text or "").strip())
     if match is None:
         return None
-    return _MODES.get((match.group(1).lower(), (match.group(2) or "").lower() or None))
+    suffix, arg = (match.group(2) or "").lower(), (match.group(3) or "").lower()
+    if suffix and arg:
+        return None
+    return _MODES.get((match.group(1).lower(), suffix or arg or None))
 
 
 def telegram_owner_ids(policy: dict[str, Any] | None = None) -> frozenset[str]:
@@ -132,10 +151,41 @@ def start_deploy_unit(mode: str, *, repo: Path | None = None) -> tuple[bool, str
     return True, unit
 
 
+def _load_state(state_path: Path | None = None) -> dict[str, Any]:
+    path = state_path or get_yeoman_home() / "data" / "ops" / "deploy" / "state.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def confirm_text(mode: str, state_path: Path | None = None) -> str:
+    """What a confirmed command would do, and the command that confirms it."""
+    state = _load_state(state_path)
+    if mode == "confirm_now":
+        return "Deploy origin/main now, skipping the CI wait and any hold?\nTap /deploy_yes to confirm."
+    goods = list(state.get("goods") or [])
+    live = state.get("live", "")
+    # Same choice as deploy.sh: the good version after the live one, or the newest.
+    if live in goods:
+        index = goods.index(live) + 1
+        target = goods[index] if index < len(goods) else ""
+    else:
+        target = goods[0] if goods else ""
+    if not target:
+        return "No earlier good version is recorded, so there is nothing to restore to."
+    return (
+        f"Go back from {live[:10] or '?'} to {target[:10]} (the last good version before it)?\n"
+        "Tap /restore_yes to confirm."
+    )
+
+
 def handle_owner_command(mode: str) -> str:
     """Run one parsed command and return the immediate reply text."""
     if mode == "status":
         return status_text()
+    if mode.startswith("confirm_"):
+        return confirm_text(mode)
     ok, detail = start_deploy_unit(mode)
     if not ok:
         return f"⚠️ Could not start the {mode}: {detail}"

@@ -9,7 +9,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
-from telegram import BotCommand, Update
+from telegram import BotCommand, BotCommandScopeChat, Update
 from telegram.constants import MessageEntityType
 from telegram.error import (
     BadRequest,
@@ -327,7 +327,10 @@ class TelegramChannel(BaseChannel):
         self._app.add_handler(CommandHandler("start", self._on_start))
         self._app.add_handler(CommandHandler("reset", self._on_reset))
         self._app.add_handler(CommandHandler("help", self._on_help))
-        self._app.add_handler(CommandHandler(["restore", "deploy"], self._on_deploy_command))
+        self._app.add_handler(CommandHandler(
+            ["restore", "deploy", "restore_yes", "deploy_yes", "deploy_status"],
+            self._on_deploy_command,
+        ))
 
         # Add message handler for text, photos, voice, documents
         self._app.add_handler(
@@ -361,6 +364,7 @@ class TelegramChannel(BaseChannel):
             logger.debug("Telegram bot commands registered")
         except Exception as e:
             logger.warning(f"Failed to register bot commands: {e}")
+        await self._register_owner_menu()
 
         # Start polling (this runs until stopped)
         await self._app.updater.start_polling(
@@ -535,6 +539,24 @@ class TelegramChannel(BaseChannel):
         logger.info(f"Session reset for {session_key} (cleared {msg_count} messages)")
         await self._reply_text(update, "🔄 Conversation history cleared. Let's start fresh!")
 
+    async def _register_owner_menu(self) -> None:
+        """Deploy commands appear in the menu of the owner's private chat only."""
+        from yeoman_shared import deploy_control
+
+        if self._app is None:
+            return
+        owners = await asyncio.to_thread(deploy_control.telegram_owner_ids)
+        commands = list(self.BOT_COMMANDS) + [
+            BotCommand(name, description) for name, description in deploy_control.OWNER_MENU
+        ]
+        for owner in sorted(owners):
+            try:
+                await self._app.bot.set_my_commands(
+                    commands, scope=BotCommandScopeChat(chat_id=int(owner))
+                )
+            except Exception as exc:  # noqa: BLE001 - the menu is a convenience
+                logger.warning("telegram_owner_menu_failed error={}", type(exc).__name__)
+
     async def _on_deploy_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Owner ``/restore``, ``/deploy`` and ``/deploy status`` (private chat only).
 
@@ -555,7 +577,7 @@ class TelegramChannel(BaseChannel):
             return
         mode = deploy_control.parse_owner_command(message.text)
         if mode is None:
-            await self._reply_text(update, "Usage: /restore, /deploy or /deploy status")
+            await self._reply_text(update, "Usage: /restore, /deploy or /deploy_status")
             return
         logger.info("telegram_deploy_command mode={}", mode)
         reply = await asyncio.to_thread(deploy_control.handle_owner_command, mode)

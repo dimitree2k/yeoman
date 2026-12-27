@@ -39,7 +39,7 @@ def _poller(updates: list[dict], *, active: bool = False):
 
 @pytest.mark.asyncio
 async def test_acts_only_after_two_down_checks_and_confirms_up_to_the_command() -> None:
-    poller, calls, handled = _poller([_update(1, "hi"), _update(2, "/restore"), _update(3, "later")])
+    poller, calls, handled = _poller([_update(1, "hi"), _update(2, "/restore_yes"), _update(3, "later")])
     assert await poller.tick() is None
     assert calls == []
     assert await poller.tick() == "restore"

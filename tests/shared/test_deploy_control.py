@@ -10,11 +10,17 @@ from yeoman_shared import deploy_control
 @pytest.mark.parametrize(
     ("text", "mode"),
     [
-        ("/restore", "restore"),
-        ("  /RESTORE@yeoman_bot ", "restore"),
-        ("/deploy", "now"),
+        ("/restore", "confirm_restore"),
+        ("  /RESTORE@yeoman_bot ", "confirm_restore"),
+        ("/restore_yes", "restore"),
+        ("/restore_yes@yeoman_bot", "restore"),
+        ("/deploy", "confirm_now"),
+        ("/deploy_yes", "now"),
         ("/deploy status", "status"),
+        ("/deploy_status", "status"),
         ("/deploy@yeoman_bot status", "status"),
+        ("/deploy_yes status", None),
+        ("/restore_status", None),
         ("/restore please", None),
         ("restore", None),
         ("/deploy now now", None),
@@ -86,3 +92,34 @@ def test_deploy_in_progress_follows_the_lock(tmp_path: Path) -> None:
         os.utime(lock, (old, old))
         assert not deploy_control.deploy_in_progress(tmp_path)
     assert not deploy_control.deploy_in_progress(tmp_path)
+
+
+def test_confirm_text_names_the_restore_target(tmp_path: Path) -> None:
+    state = tmp_path / "state.json"
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    state.write_text(json.dumps({"live": a, "goods": [a, b, c]}))
+    assert "to bbbbbbbbbb" in deploy_control.confirm_text("confirm_restore", state)
+    assert "/restore_yes" in deploy_control.confirm_text("confirm_restore", state)
+    state.write_text(json.dumps({"live": "x" * 40, "goods": [a, b]}))
+    assert "to aaaaaaaaaa" in deploy_control.confirm_text("confirm_restore", state)
+    state.write_text(json.dumps({"live": b, "goods": [a, b]}))
+    assert "nothing to restore" in deploy_control.confirm_text("confirm_restore", state)
+    assert "/deploy_yes" in deploy_control.confirm_text("confirm_now", state)
+
+
+def test_a_bare_tap_only_asks(monkeypatch) -> None:
+    started: list[str] = []
+    monkeypatch.setattr(deploy_control, "start_deploy_unit", lambda mode: started.append(mode) or (True, "u"))
+    deploy_control.handle_owner_command("confirm_restore")
+    assert started == []
+    deploy_control.handle_owner_command("restore")
+    assert started == ["restore"]
+
+
+def test_owner_menu_names_are_valid_telegram_commands() -> None:
+    import re
+
+    for name, description in deploy_control.OWNER_MENU:
+        assert re.fullmatch(r"[a-z0-9_]{1,32}", name)
+        assert deploy_control.parse_owner_command(f"/{name}") is not None
+        assert 3 <= len(description) <= 256
