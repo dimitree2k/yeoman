@@ -67,6 +67,8 @@ def _deploy_lock(*, dry_run: bool) -> Iterator[None]:
         except BlockingIOError:
             console.print("Another deploy is running; waiting for it to finish...")
             fcntl.flock(handle, fcntl.LOCK_EX)
+        # The mtime marks when this deploy started; the Overseer stays quiet meanwhile.
+        os.utime(run_dir / "deploy.lock")
         try:
             yield
         finally:

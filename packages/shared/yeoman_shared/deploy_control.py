@@ -11,10 +11,12 @@ Only an explicit slash command from a numeric owner id in ``policy.json``
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
 import subprocess
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -54,6 +56,31 @@ def telegram_owner_ids(policy: dict[str, Any] | None = None) -> frozenset[str]:
 
 def is_owner_private_chat(user_id: object, chat_type: str | None, owners: frozenset[str]) -> bool:
     return chat_type == "private" and str(user_id) in owners
+
+
+#: A deploy that holds the lock longer than this no longer silences the Overseer.
+DEPLOY_QUIET_MAX_S = 30 * 60
+
+
+def deploy_in_progress(run_dir: Path | None = None, *, max_age_s: float = DEPLOY_QUIET_MAX_S) -> bool:
+    """True while a deploy holds ``run/deploy.lock`` (taken at most ``max_age_s`` ago).
+
+    Every deploy path takes this lock: ``ops/deploy/deploy.sh`` (auto, /deploy,
+    /restore) and a hand-run ``yeoman deploy``. Both set the file's mtime when they
+    take it, so a hung deploy stops counting after ``max_age_s``.
+    """
+    path = (run_dir or get_yeoman_home() / "run") / "deploy.lock"
+    try:
+        age = time.time() - path.stat().st_mtime
+        with open(path, "rb") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return age < max_age_s
+            fcntl.flock(handle, fcntl.LOCK_UN)
+    except OSError:
+        return False
+    return False
 
 
 def source_repo() -> Path:

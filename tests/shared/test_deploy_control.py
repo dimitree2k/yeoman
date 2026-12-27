@@ -67,3 +67,21 @@ def test_start_deploy_unit_runs_systemd_run(tmp_path: Path, monkeypatch) -> None
     assert calls[0][-2:] == [str(script), "restore"]
     assert deploy_control.start_deploy_unit("status", repo=tmp_path)[0] is False
     assert deploy_control.start_deploy_unit("now", repo=tmp_path / "missing")[0] is False
+
+
+def test_deploy_in_progress_follows_the_lock(tmp_path: Path) -> None:
+    import fcntl
+    import os
+    import time
+
+    lock = tmp_path / "deploy.lock"
+    assert not deploy_control.deploy_in_progress(tmp_path)
+    lock.write_text("")
+    assert not deploy_control.deploy_in_progress(tmp_path)
+    with open(lock, "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        assert deploy_control.deploy_in_progress(tmp_path)
+        old = time.time() - deploy_control.DEPLOY_QUIET_MAX_S - 5
+        os.utime(lock, (old, old))
+        assert not deploy_control.deploy_in_progress(tmp_path)
+    assert not deploy_control.deploy_in_progress(tmp_path)

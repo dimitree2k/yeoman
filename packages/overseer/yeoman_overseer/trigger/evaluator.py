@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from croniter import croniter
+from yeoman_shared.deploy_control import deploy_in_progress
 from yeoman_shared.desired_state import DesiredStateStore
 
 from yeoman_overseer.executor.deterministic import parse_deterministic_actions
@@ -36,6 +37,8 @@ class TriggerEvaluator:
     state: OverseerState
     persist_state: Callable[[], None] | None = None
     desired: DesiredStateStore = field(default_factory=DesiredStateStore)
+    #: While a deploy restarts the services, health runbooks neither repair nor alert.
+    deploy_running: Callable[[], bool] = deploy_in_progress
 
     _last_poll: dict[str, float] = field(default_factory=dict)
     _cron_initialized: set[str] = field(default_factory=set)
@@ -96,6 +99,9 @@ class TriggerEvaluator:
                 continue
 
             if trigger.condition and self.maintenance.is_active(trigger.condition.target):
+                continue
+            if rb.meta.domain == "health" and self.deploy_running():
+                logger.info("Runbook %s skipped: a deploy is restarting the services", name)
                 continue
             held = self._held_target(rb)
             if held is not None:
