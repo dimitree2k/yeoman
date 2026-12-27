@@ -516,7 +516,7 @@ class ParticipationJudge:
         client: RouteClient,
         allowed_emojis: Sequence[str] = (),
         timeout_seconds: float = 12.0,
-        max_input_tokens: int = 4000,
+        max_input_tokens: int = 8000,
         max_output_tokens: int = 256,
     ) -> None:
         self._client = client
@@ -695,6 +695,12 @@ class ParticipationJudge:
                 context["knowledge_rendered_chars"] = 0
                 knowledge = ""
                 continue
+            # The meme offer (rules, templates, photo descriptions) is optional too: an
+            # opportunity without it can still be judged for silence, a reaction or a
+            # comment, so it goes before the required evidence is refused.
+            if context.get("meme_templates"):
+                _drop_meme_offer(context)
+                continue
             raise ParticipationDecisionError("context_too_large", detail="required_judge_evidence_overflow")
         context["messages"] = messages
         context["anchors"] = anchors
@@ -710,6 +716,7 @@ class ParticipationJudge:
         context["group_state_rendered_to_judge"] = bool(
             str(context.get("group_state_text") or "").strip()
         )
+        context["meme_offer_rendered_to_judge"] = bool(context.get("meme_templates"))
 
     async def _decide(
         self,
@@ -1392,6 +1399,20 @@ def _drop_reception_stance(context: dict[str, Any]) -> None:
     """Remove the stance block whole; its status stays for the record."""
     context.pop("reception_stance_text", None)
     context["reception_stance_status"] = "budget_dropped"
+
+
+#: Context keys of one meme offer, as ``MemeOffer.context_fields`` and the runtime set them.
+_MEME_OFFER_KEYS: tuple[str, ...] = (
+    "meme_templates", "meme_template_text", "meme_photos", "meme_backgrounds",
+    "meme_budget_text",
+)
+
+
+def _drop_meme_offer(context: dict[str, Any]) -> None:
+    """Remove the meme offer whole; without templates the image actions are not offered."""
+    for key in _MEME_OFFER_KEYS:
+        context.pop(key, None)
+    context["meme_offer_status"] = "budget_dropped"
 
 
 def _drop_group_state(context: dict[str, Any]) -> None:

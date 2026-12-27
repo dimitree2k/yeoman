@@ -66,7 +66,7 @@ def test_processing_participation_defaults_are_disabled_and_shadow() -> None:
     assert cfg.max_pending_source_refs == 64
     assert cfg.max_pending_source_bytes == 16384
     assert cfg.judge_timeout_seconds == 12
-    assert cfg.judge_max_input_tokens == 4000
+    assert cfg.judge_max_input_tokens == 8000
     assert cfg.judge_max_output_tokens == 256
     assert cfg.max_concurrent_decisions == 2
     assert cfg.opportunity_ttl_seconds == 120

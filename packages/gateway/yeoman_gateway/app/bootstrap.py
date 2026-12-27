@@ -1106,7 +1106,7 @@ def _build_participation_runtime(
         client=client,
         allowed_emojis=tuple(config.processing.reaction_emojis),
         timeout_seconds=float(getattr(participation, "judge_timeout_seconds", 12.0)),
-        max_input_tokens=int(getattr(participation, "judge_max_input_tokens", 4000)),
+        max_input_tokens=int(getattr(participation, "judge_max_input_tokens", 8000)),
         max_output_tokens=int(getattr(participation, "judge_max_output_tokens", 256)),
     )
 
