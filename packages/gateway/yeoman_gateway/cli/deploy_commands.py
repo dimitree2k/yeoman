@@ -194,6 +194,7 @@ def _deploy(repo: Path, *, dry_run: bool) -> None:
             console.print(f"[red]uv tool install failed:[/red]\n{result.stderr[:800]}")
             raise typer.Exit(1)
         console.print("  tool env: reinstalled")
+        _check_tool_env_imports(overseer_was_running=_overseer_was_running)
     else:
         console.print("  tool env: [yellow]would reinstall[/yellow]")
 
@@ -206,6 +207,41 @@ def _deploy(repo: Path, *, dry_run: bool) -> None:
     # Step 7: Post-deploy verification
     if not dry_run:
         _verify_deploy(bridge_src, bridge_dist)
+
+
+_TOOL_PYTHON = Path.home() / ".local" / "share" / "uv" / "tools" / "yeoman-gateway" / "bin" / "python3"
+
+#: Imported once outside any service sandbox before a restart. Packages that finish
+#: installing on first interpreter start (urllib3-future overlays urllib3 from a .pth)
+#: cannot do so inside the read-only gateway unit: on 2026-12-27 the gateway crashed
+#: in a loop on "cannot import name 'RecoverableError'" until an unsandboxed start.
+_IMPORT_CHECK = "import urllib3.exceptions, yeoman_gateway.app.bootstrap, yeoman_overseer.service"
+
+
+def _check_tool_env_imports(
+    *, overseer_was_running: bool, tool_python: Path | None = None
+) -> None:
+    """Fail the deploy before any restart if the new tool env cannot start the gateway."""
+    python = tool_python or _TOOL_PYTHON
+    if not python.exists():
+        return
+    try:
+        result = subprocess.run(
+            [str(python), "-c", _IMPORT_CHECK], capture_output=True, text=True, timeout=300
+        )
+        ok, detail = result.returncode == 0, (result.stderr or "").strip()[-800:]
+    except subprocess.TimeoutExpired:
+        ok, detail = False, "import check timed out"
+    if ok:
+        console.print("  tool env: gateway and overseer import")
+        return
+    console.print(f"[red]New tool env cannot import the gateway:[/red]\n{detail}")
+    if overseer_was_running:
+        from yeoman_gateway.cli.systemd_control import Systemctl
+
+        Systemctl().restart("yeoman-overseer.service")
+    console.print("Services were not restarted; the running processes keep the old code.")
+    raise typer.Exit(1)
 
 
 def _stop_overseer_for_reinstall(*, systemctl: "Systemctl | None" = None) -> bool:

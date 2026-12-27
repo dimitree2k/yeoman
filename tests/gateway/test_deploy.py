@@ -357,3 +357,31 @@ def test_hand_run_deploy_records_the_commit_unless_the_script_runs_it(tmp_path: 
     deploy_commands._record_manual_deploy(repo)
     data = json.loads(record.read_text())
     assert data["source"] == str(repo.resolve()) and len(data["sha"]) == 40
+
+
+def test_tool_env_import_check_fails_the_deploy_before_restarts(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+    import typer
+    from yeoman_gateway.cli import deploy_commands
+
+    good = tmp_path / "good"
+    good.write_text("#!/bin/sh\nexit 0\n")
+    good.chmod(0o755)
+    deploy_commands._check_tool_env_imports(overseer_was_running=False, tool_python=good)
+
+    bad = tmp_path / "bad"
+    bad.write_text("#!/bin/sh\necho \"ImportError: RecoverableError\" >&2\nexit 1\n")
+    bad.chmod(0o755)
+    restarted: list[str] = []
+
+    class _Ctl:
+        def restart(self, unit: str) -> bool:
+            restarted.append(unit)
+            return True
+
+    import yeoman_gateway.cli.systemd_control as sc
+
+    monkeypatch.setattr(sc, "Systemctl", _Ctl)
+    with pytest.raises(typer.Exit):
+        deploy_commands._check_tool_env_imports(overseer_was_running=True, tool_python=bad)
+    assert restarted == ["yeoman-overseer.service"]
