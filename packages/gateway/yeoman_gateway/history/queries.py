@@ -547,6 +547,34 @@ class HistoryQueries:
             self._rosters[key] = self._members(chat_id, at_ms)
         return self._rosters[key]
 
+    def _next_proven_snapshot(self, chat_id: str, at_ms: int, proven: Any) -> int | None:
+        """The first snapshot moment after at_ms whose rows prove one roster, read in pages."""
+        after = at_ms
+        while True:
+            rows = self._rows(
+                "SELECT * FROM message_events WHERE channel='whatsapp' AND chat_id=?"
+                " AND kind='member_snapshot' AND occurred_ms>?"
+                " ORDER BY occurred_ms,event_id LIMIT 8", (chat_id, after),
+            )
+            if not rows:
+                return None
+            last = rows[-1]["occurred_ms"]
+            if len(rows) == 8:
+                # The last moment may continue past the page; it is judged on all its rows.
+                rows += self._rows(
+                    "SELECT * FROM message_events WHERE channel='whatsapp' AND chat_id=?"
+                    " AND kind='member_snapshot' AND occurred_ms=? AND event_id>?"
+                    " ORDER BY event_id", (chat_id, last, rows[-1]["event_id"]),
+                )
+            moments: dict[int, list[Row]] = {}
+            for row in rows:
+                row["payload"] = json.loads(row["payload_json"])
+                moments.setdefault(row["occurred_ms"], []).append(row)
+            for moment, group in moments.items():
+                if proven(group):
+                    return moment
+            after = last
+
     def _members(self, chat_id: str, at_ms: int) -> EvidenceAudience:
         if self._rows(
             "SELECT 1 FROM message_events WHERE channel='whatsapp' AND chat_id=?"
@@ -562,15 +590,25 @@ class HistoryQueries:
         if not snapshots:
             return EvidenceAudience.unknown()
         latest = snapshots[0]["occurred_ms"]
-        # Future approximate removals can narrow this interval before their capture.
+        # Only the roster events up to at_ms, the next proven snapshot after it and
+        # the approximate removals before that snapshot matter. Later snapshots are
+        # never parsed: a busy group stores hundreds of them.
         events = self._rows(
             "SELECT * FROM message_events WHERE channel='whatsapp' AND chat_id=?"
             " AND kind IN ('member_snapshot','member_add','member_remove')"
-            " AND occurred_ms>=? ORDER BY occurred_ms,event_id", (chat_id, latest),
+            " AND occurred_ms>=? AND occurred_ms<=? ORDER BY occurred_ms,event_id",
+            (chat_id, latest, at_ms),
         )
+        # Future approximate removals can narrow this interval before their capture.
+        future_removals = self._rows(
+            "SELECT * FROM message_events WHERE channel='whatsapp' AND chat_id=?"
+            " AND kind='member_remove' AND time_certainty='capture_time_approx'"
+            " AND occurred_ms>? ORDER BY occurred_ms,event_id", (chat_id, at_ms),
+        )
+        for event in (*events, *future_removals):
+            event["payload"] = json.loads(event["payload_json"])
         rosters: dict[int, list[Row]] = {}
         for event in events:
-            event["payload"] = json.loads(event["payload_json"])
             if event["kind"] == "member_snapshot":
                 rosters.setdefault(event["occurred_ms"], []).append(event)
 
@@ -635,11 +673,8 @@ class HistoryQueries:
         base = rosters[latest]
         if not roster_proven(base):
             return EvidenceAudience.unknown()
-        boundary = next((moment for moment, rows in rosters.items()
-                         if moment > at_ms and roster_proven(rows)), None)
-        relevant = [e for e in events if e["occurred_ms"] <= at_ms or
-                    (e["kind"] == "member_remove" and e["time_certainty"] == "capture_time_approx"
-                     and (boundary is None or e["occurred_ms"] < boundary))]
+        boundary = self._next_proven_snapshot(chat_id, at_ms, roster_proven)
+        relevant = events + [e for e in future_removals if boundary is None or e["occurred_ms"] < boundary]
         for event in relevant:
             if entries(event) is None:
                 return EvidenceAudience.unknown()

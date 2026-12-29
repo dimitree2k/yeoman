@@ -342,7 +342,9 @@ def test_mentions_of_one_message_read_the_group_roster_once(case):
         assert len(q.audience("tagging").members) == len(phones)
     finally:
         db.set_trace_callback(None)
-    assert len([s for s in statements if "SELECT * FROM message_events" in s]) == 1
+    # One roster computation: events up to the moment, later approximate removals,
+    # and the first page of later snapshots.
+    assert len([s for s in statements if "SELECT * FROM message_events" in s]) == 3
     # Another moment or chat is a different roster, and changed rows are never served stale.
     assert q.members(chat_id="other@g.us", at_ms=105).status == "unknown"
     assert q.members(chat_id="g@g.us", at_ms=99).status == "unknown"
@@ -361,3 +363,35 @@ def test_closed_snapshot_never_serves_a_remembered_roster(case):
     snapshot.close()
     with pytest.raises(HistoryPaused):
         q.members(chat_id="g@g.us", at_ms=110)
+
+
+def test_roster_never_parses_snapshots_after_the_next_proven_one(case, monkeypatch):
+    """A busy group stores hundreds of later snapshots; each roster parsed all of them."""
+    import yeoman_gateway.history.queries as query_module
+
+    db, snapshot = case
+    phones = [f"{20000 + number}@s.whatsapp.net" for number in range(3)]
+    for number, phone in enumerate(phones):
+        contact(db, f"member-{number}")
+        identifier(db, f"member-{number}", phone)
+    for number in range(300):
+        roster(db, f"roster-{number:03}", ms=100 + number * 10, participants=[[p] for p in phones])
+    event(db, "late-leave", "member_remove", 2500, {"participants": [[phones[0]]]},
+          certainty="capture_time_approx")
+    parsed = []
+    real = query_module.json
+
+    class Counting:
+        dumps = staticmethod(real.dumps)
+
+        @staticmethod
+        def loads(text, *args, **kwargs):
+            parsed.append(text)
+            return real.loads(text, *args, **kwargs)
+
+    monkeypatch.setattr(query_module, "json", Counting)
+    proof = queries(snapshot).members(chat_id="g@g.us", at_ms=105)
+    assert proof.status == "known"
+    # The approximate removal lies after the next proven snapshot (110), so it is not applied.
+    assert proof.members == {f"whatsapp:{20000 + number}" for number in range(3)}
+    assert len(parsed) <= 10, len(parsed)
