@@ -26,6 +26,11 @@ VERIFICATION_PROMPT = (
     "the sources say, with dates, at most 600 characters), and sources (at most three URLs "
     "actually fetched or returned by the tools). Conflicting or insufficient evidence means "
     "unclear. Do not treat a search query or an attempted but failed fetch as evidence. "
+    "Judge the claim as of the check date below. For a recent or ongoing event, search "
+    "news from the last few days (topic news with days or time_range) and read each "
+    "source's date. Finding no report of an event, or only sources dated before it, is "
+    "unclear, never contradicted: contradicted needs a source dated after the claimed "
+    "event that says it did not happen or is false. "
     "Your first response must be a tool call: a verdict given before any tool result is invalid."
 )
 TOOL_FAILED = "Tool call failed; it returned no evidence."
@@ -59,10 +64,12 @@ class VerificationResult:
     sources: tuple[str, ...] = ()
     checked_at: str = ""
     reason: str = "unclear"
+    claim: str = ""
 
     def render(self) -> str:
+        checked = f"Checked claim: {self.claim}\n" if self.claim else ""
         return (
-            f"[VERIFIED EVIDENCE]\nVerdict: {self.verdict}\n{self.evidence}\n"
+            f"[VERIFIED EVIDENCE]\n{checked}Verdict: {self.verdict}\n{self.evidence}\n"
             f"Sources: {', '.join(self.sources)}\nCheck date: {self.checked_at}\n"
             "[/VERIFIED EVIDENCE]"
         )
@@ -210,7 +217,7 @@ class ParticipationVerifier:
                         outcome = "tool_error"
                     if outcome not in {"supported", "contradicted"}:
                         return VerificationResult(reason=outcome)
-                    return VerificationResult(verdict, evidence, tuple(sources), checked_at, "")
+                    return VerificationResult(verdict, evidence, tuple(sources), checked_at, "", claim)
                 outcome = "tool_call_cap"
                 return VerificationResult(reason=outcome)
         except TimeoutError:

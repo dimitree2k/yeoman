@@ -286,3 +286,35 @@ async def test_one_failed_fetch_does_not_discard_the_search_evidence():
     blocked = await verifier([tool_call('web_fetch'), tool_call(), verdict(sources=['https://blocked.test/page'])],
                              tools=Mixed()).verify(claim='synthetic', chat_id='synthetic')
     assert blocked.reason == 'invalid_response'
+
+
+def test_check_targets_the_members_claim_as_of_now():
+    from yeoman_gateway.adapters.responder_llm import _PARTICIPATION_DRAFT_RULES
+    from yeoman_gateway.processing.participation import JUDGE_SYSTEM_PROMPT as SYSTEM_PROMPT
+    from yeoman_gateway.processing.participation_verification import VERIFICATION_PROMPT
+    assert "check_claim is the member's own claim as they stated it, as of now" in SYSTEM_PROMPT
+    assert 'Knowledge lines hold only as of their verified date' in SYSTEM_PROMPT
+    assert 'unclear, never contradicted' in VERIFICATION_PROMPT
+    assert 'news from the last few days' in VERIFICATION_PROMPT
+    assert 'It covers only its checked claim' in _PARTICIPATION_DRAFT_RULES
+
+
+async def test_verdict_carries_the_checked_claim_into_the_writer_block():
+    result = await verifier([tool_call(), verdict('contradicted')]).verify(claim='synthetic event happened today', chat_id='synthetic')
+    assert result.claim == 'synthetic event happened today'
+    block = result.render()
+    assert block.index('Checked claim: synthetic event happened today') < block.index('Verdict: contradicted')
+    assert 'Checked claim' not in VerificationResult('supported', 'e', (URL,), 'now').render()
+
+
+async def test_unclear_check_stays_within_two_calls_and_is_silent(tmp_path):
+    tools = Tools()
+    verify = verifier([tool_call(count=2), verdict('unclear')], tools=tools)
+    generate = AsyncMock()
+    submission = SimpleNamespace(verify=lambda **kw: verify.verify(claim='synthetic', chat_id='synthetic'), generate_draft=generate)
+    runtime, _, _, log = _runtime(tmp_path, decision=replace(COMMENT, verification='needed', check_claim='synthetic'), submission=submission)
+    result = await runtime.evaluate_participation(_opportunity())
+    assert result['reason'] == 'verification_failed:unclear'
+    assert len(tools.calls) == 2
+    generate.assert_not_called()
+    log._conn.close()
