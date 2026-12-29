@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -194,12 +195,19 @@ async def test_schema_http_boundary_retains_safe_diagnostics(monkeypatch):
     assert "PRIVATE" not in json.dumps(result.diagnostics)
 
 
-def test_litellm_tool_calls_can_load_their_mcp_handler() -> None:
-    # litellm.completion imports its MCP handler whenever tools are passed;
-    # without the mcp extra every tool-bearing reply fails before the request.
-    import importlib
+def test_litellm_tool_calls_reach_the_request() -> None:
+    # Older litellm imported its MCP handler whenever tools were passed, so a missing
+    # dependency failed every tool-bearing reply before the request. Since 1.115 the
+    # handler loads only for tools that name litellm's MCP gateway; ordinary function
+    # tools must still get through.
+    import litellm
 
-    importlib.import_module("litellm.responses.mcp.chat_completions_handler")
+    tools = [{"type": "function", "function": {"name": "web_search", "description": "Search.",
+              "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}}}]
+    response = asyncio.run(litellm.acompletion(
+        model="openai/gpt-6-luna", messages=[{"role": "user", "content": "hi"}],
+        tools=tools, mock_response="ok", api_key="test"))
+    assert response.choices[0].message.content == "ok"
 
 
 @pytest.mark.parametrize(
