@@ -43,7 +43,10 @@ DISCOVERY_BUDGET_SECONDS = 5.0
 # Two candidate proofs plus reply context target <250 ms at the measured volume.
 # Leave scheduler/SQLite headroom below the one-second hard callback ceiling.
 SNAPSHOT_BUDGET_SECONDS = 0.8
-PREPARE_PAGE_SIZE = 2
+# Evidence is loaded in pages of message IDs. Every page resolves the person again
+# (about 0.1 s on the real history), so pages hold several; a page that misses the
+# deadline is retried in halves, down to one message.
+PREPARE_PAGE_SIZE = 16
 # A busy Knowledge lock is waited for outside the History lease, then retried.
 KNOWLEDGE_BUSY_RETRIES = 3
 KNOWLEDGE_BUSY_WAIT_SECONDS = 5.0
@@ -228,8 +231,9 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
             keys.sort()
             phase = 'prepare_load'
             active = []
-            for start in range(0, len(keys), PREPARE_PAGE_SIZE):
-                ids = tuple(message_id for _, message_id in keys[start:start + PREPARE_PAGE_SIZE])
+            start, size = 0, PREPARE_PAGE_SIZE
+            while start < len(keys):
+                ids = tuple(message_id for _, message_id in keys[start:start + size])
                 remaining = settings.messages_per_run - sum(len(p.evidence) for p in prepared)
                 if remaining <= 0:
                     break
@@ -238,8 +242,15 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
                 check_runtime()
                 def load(runner, after, ids=ids, remaining=remaining):
                     return runner.inputs.select(person, after=after, cap=remaining, message_ids=ids), runner.active(person)
-                part, active = await short_snapshot(worker, lambda snapshot, read=load: prepare(snapshot, read))
+                try:
+                    part, active = await short_snapshot(worker, lambda snapshot, read=load: prepare(snapshot, read))
+                except SnapshotOverrunError as exc:
+                    if exc.reason != 'deadline' or size == 1:
+                        raise
+                    size //= 2
+                    continue
                 prepared.append(part)
+                start += len(ids)
             batch = PersonBatch(person, tuple(e for p in prepared for e in p.evidence),
                 tuple({r['message_id']: r for p in prepared for r in p.context}.values()),
                 next((p.watermark for p in reversed(prepared) if p.evidence), prepared_after),

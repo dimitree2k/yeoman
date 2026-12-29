@@ -119,6 +119,13 @@ class ConsolidationInputs:
             raise ValueError('message cap must be 1..500')
         person = history_person(int(person_id), self.reader)
         contacts = tuple(i.value for i in person.contact_intervals)
+        # mention() answers with a strong phone identifier, so it can only match a
+        # contact value that is one. Skipping it otherwise changes no result and saves
+        # a group roster computation per tagged message.
+        mention_matchable = bool(contacts) and bool(self.queries._rows(
+            "SELECT 1 FROM identifier_history WHERE channel='whatsapp' AND kind='pn_jid'"
+            " AND strength='strong' AND value IN (SELECT value FROM json_each(?)) LIMIT 1",
+            (json.dumps(contacts),)))
         def scan():
             if message_ids is not None:
                 yield from self.queries._rows(
@@ -143,7 +150,7 @@ class ConsolidationInputs:
             authored = row['sender_basis'] in ('native_identifier', 'owner_attested') and (
                 any(i.value == row['sender_identifier'] and _active(i, row) for i in person.identifiers)
                 or any(i.value == row['sender_contact_id'] and _active(i, row) for i in person.contact_intervals))
-            mentions = json.loads(row.get('mentions_json') or '[]')
+            mentions = json.loads(row.get('mentions_json') or '[]') if mention_matchable else []
             mentioned = any(isinstance(v, str) and self.queries.mention(
                 v, chat_id=row['chat_id'], at_ms=row['sent_ms']) in contacts for v in mentions)
             text = (row.get('current_text') or '').casefold()

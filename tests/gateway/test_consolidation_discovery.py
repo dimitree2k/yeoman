@@ -391,6 +391,51 @@ def test_prepare_overrun_names_the_slow_step(case, tmp_path, monkeypatch, method
         store.close()
 
 
+def test_slow_load_page_is_retried_in_halves(case, tmp_path, monkeypatch):
+    """A page that misses the deadline must not skip the person: it is split, then loaded."""
+    import yeoman_gateway.knowledge._consolidation_schedule as schedule
+    from yeoman_gateway.knowledge._history_capture import HistoryCaptureProducer
+    from yeoman_gateway.knowledge._history_upgrade import upgrade_history_knowledge
+    from yeoman_gateway.knowledge.api import KnowledgeService
+    from yeoman_gateway.knowledge.runtime import RuntimeKnowledgePolicy, RuntimeKnowledgeSources
+    pid = case.add_person('Synthetic A', ids=(('phone', '4915000000001'),))
+    add_messages(case, [pid], 24)
+    source = KnowledgeStore(tmp_path / 'v2.db')
+    source.set_meta('migration_complete', '1')
+    source.close()
+    upgrade_history_knowledge(source=tmp_path / 'v2.db', target=tmp_path / 'k.db')
+    store = KnowledgeStore(tmp_path / 'k.db', create=False)
+    worker, _ = worker_for(case, store)
+    worker._knowledge = KnowledgeService(store=store, workspace_id='synthetic', people=case.directory,
+        source_authority=RuntimeKnowledgeSources(), policy_authority=RuntimeKnowledgePolicy(engine=None))
+    worker.producer = HistoryCaptureProducer(worker._knowledge)
+    worker._cancel = threading.Event()
+    worker.consolidation_settings = ConsolidationConfig(mode='shadow', persons_per_night=1, messages_per_run=20)
+    batches, logs, pages = [], [], []
+    class Extract:
+        tokens = 0
+        def __call__(self, batch, active):
+            batches.append([e.message_id for e in batch.evidence])
+            return ()
+    worker.consolidation_extractor = Extract()
+    monkeypatch.setattr(schedule.logger, 'warning', lambda text, *args: logs.append(text.format(*args)))
+    original = ConsolidationInputs.select
+    def select(self, *args, message_ids=None, **kwargs):
+        pages.append(len(message_ids))
+        if len(message_ids) > 5:
+            raise SnapshotOverrunError()
+        return original(self, *args, message_ids=message_ids, **kwargs)
+    monkeypatch.setattr(ConsolidationInputs, 'select', select)
+    monkeypatch.setattr(schedule, 'PREPARE_PAGE_SIZE', 16)
+    try:
+        asyncio.run(run_live_pass(worker, now_ms=100000))
+        assert logs == []
+        assert batches == [[f'm{i:07}' for i in range(20)]]
+        assert pages[:4] == [16, 8, 4, 4]
+    finally:
+        store.close()
+
+
 def test_discovery_plan_uses_primary_and_automatic_join_indexes(case):
     from yeoman_gateway.knowledge._consolidation_discovery import DISCOVERY_SQL
     plan = case.hdb.execute('EXPLAIN QUERY PLAN ' + DISCOVERY_SQL,
@@ -461,3 +506,23 @@ def test_knowledge_lock_busy_past_wait_budget_reports_reason(case, tmp_path, mon
         release.set()
         thread.join()
         store.close()
+
+
+def test_select_skips_mention_lookups_that_cannot_match(case, monkeypatch):
+    """mention() answers with a phone identifier; contacts that are none never match it."""
+    pid = case.add_person('Synthetic A', ids=(('phone', '4915000000001'),))
+    add_messages(case, [pid], 6)
+    case.hdb.execute("""UPDATE messages SET mentions_json='["4915000000002@s.whatsapp.net"]'""")
+    calls = []
+    original = HistoryQueries.mention
+    def mention(self, *args, **kwargs):
+        calls.append(args)
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(HistoryQueries, 'mention', mention)
+    snapshot = case.history_reader.open_snapshot(HistoryBoundary(1, ()))
+    try:
+        batch = ConsolidationInputs(HistoryQueries(snapshot), case.directory, now_ms=1000).select(str(pid))
+        assert [e.message_id for e in batch.evidence] == [f'm{i:07}' for i in range(6)]
+        assert calls == []
+    finally:
+        snapshot.close()
