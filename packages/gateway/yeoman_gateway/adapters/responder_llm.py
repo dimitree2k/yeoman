@@ -618,7 +618,9 @@ _PARTICIPATION_DRAFT_RULES = (
     "nothing else. Without a [VERIFIED EVIDENCE] block, never assert, correct, confirm "
     "or deny an outside-world factual claim that the transcript does not itself support. "
     f"If that is the only possible comment, write exactly {PARTICIPATION_SKIP_TOKEN}. "
-    "With a [VERIFIED EVIDENCE] block, never contradict it; you may briefly cite one source."
+    "With a [VERIFIED EVIDENCE] block, never contradict it; you may briefly cite one source. "
+    "It covers only its checked claim: never correct, deny or doubt anything else a "
+    "member said on the strength of it."
 )
 
 #: The busy-reply writer's way to hand a message back to the normal answer path.
