@@ -526,3 +526,19 @@ def test_select_skips_mention_lookups_that_cannot_match(case, monkeypatch):
         assert calls == []
     finally:
         snapshot.close()
+
+
+def test_select_stops_at_its_time_limit_and_says_where(case):
+    pid = case.add_person('Synthetic A', ids=(('phone', '4915000000001'),))
+    add_messages(case, [pid], 6)
+    ids = tuple(f'm{i:07}' for i in range(6))
+    snapshot = case.history_reader.open_snapshot(HistoryBoundary(1, ()))
+    try:
+        inputs = ConsolidationInputs(HistoryQueries(snapshot), case.directory, now_ms=1000)
+        stopped = inputs.select(str(pid), message_ids=ids, stop_at=time.monotonic())
+        assert [e.message_id for e in stopped.evidence] == ['m0000000']
+        assert stopped.scanned_to == (1, 'm0000000')
+        full = inputs.select(str(pid), message_ids=ids, stop_at=time.monotonic() + 60)
+        assert len(full.evidence) == 6 and full.scanned_to is None
+    finally:
+        snapshot.close()

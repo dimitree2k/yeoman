@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,6 +20,8 @@ class PersonBatch:
     context: tuple[dict[str, Any], ...]
     watermark: tuple[int, str]
     fingerprints: tuple[tuple[str, str], ...] = ()
+    # Set when select() stopped at its time limit: the last (sent_ms, message_id) it read.
+    scanned_to: tuple[int, str] | None = None
 
 
 CANDIDATE_PAGE_SIZE = 5000
@@ -113,8 +116,12 @@ class ConsolidationInputs:
         return [(row['sent_ms'], row['message_id']) for row in rows], until
 
     def select(self, person_id: str, *, after: tuple[int, str] = (0, ''), cap: int = 100, include_context: bool = True,
-               message_ids: tuple[str, ...] | None = None) -> PersonBatch:
-        """Verified evidence after the watermark, or only from candidate_page() message IDs."""
+               message_ids: tuple[str, ...] | None = None, stop_at: float | None = None) -> PersonBatch:
+        """Verified evidence after the watermark, or only from candidate_page() message IDs.
+
+        With ``stop_at`` (a ``time.monotonic()`` value) it stops before the next message
+        once that time has passed, after reading at least one, and says where it stopped.
+        """
         if not 1 <= cap <= 500:
             raise ValueError('message cap must be 1..500')
         person = history_person(int(person_id), self.reader)
@@ -146,7 +153,13 @@ class ConsolidationInputs:
         evidence = []
         fingerprints = []
         context: dict[str, dict[str, Any]] = {}
+        scanned_to = None
+        last_key = None
         for row in rows:
+            if stop_at is not None and last_key is not None and time.monotonic() >= stop_at:
+                scanned_to = last_key
+                break
+            last_key = (row['sent_ms'], row['message_id'])
             authored = row['sender_basis'] in ('native_identifier', 'owner_attested') and (
                 any(i.value == row['sender_identifier'] and _active(i, row) for i in person.identifiers)
                 or any(i.value == row['sender_contact_id'] and _active(i, row) for i in person.contact_intervals))
@@ -189,4 +202,5 @@ class ConsolidationInputs:
             if len(evidence) == cap:
                 break
         watermark = (evidence[-1].sent_ms, evidence[-1].message_id) if evidence else after
-        return PersonBatch(str(person_id), tuple(evidence), tuple(context.values()), watermark, tuple(fingerprints))
+        return PersonBatch(str(person_id), tuple(evidence), tuple(context.values()), watermark, tuple(fingerprints),
+                           scanned_to)
