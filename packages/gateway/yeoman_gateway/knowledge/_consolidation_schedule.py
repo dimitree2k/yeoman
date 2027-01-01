@@ -20,7 +20,11 @@ from yeoman_gateway.knowledge._consolidation_discovery import (
     states,
     watermark_json,
 )
-from yeoman_gateway.knowledge._consolidation_inputs import ConsolidationInputs, PersonBatch
+from yeoman_gateway.knowledge._consolidation_inputs import (
+    CANDIDATE_PAGE_SIZE,
+    ConsolidationInputs,
+    PersonBatch,
+)
 from yeoman_gateway.knowledge._consolidation_run import ConsolidationReport, PersonConsolidator
 
 
@@ -49,6 +53,11 @@ SNAPSHOT_BUDGET_SECONDS = 0.8
 # have passed. A page that still misses the deadline is retried in halves.
 PREPARE_PAGE_SIZE = 64
 LOAD_PAGE_SECONDS = 0.15
+# Finding candidates reads message-ID slices. On the real history a 5000-ID slice takes
+# 0.15-0.75 s in an idle process, but live the callback shares the GIL with a gateway that
+# keeps about half a core busy, and then slices overran for 4-6 of 20 people (measured
+# 2027-01-01). A slice that misses the deadline is retried in halves, and the size grows
+# back once a slice fits.
 # A busy Knowledge lock is waited for outside the History lease, then retried.
 KNOWLEDGE_BUSY_RETRIES = 3
 KNOWLEDGE_BUSY_WAIT_SECONDS = 5.0
@@ -222,14 +231,22 @@ async def run_live_pass(worker: Any, *, now_ms: int) -> None:
             # keeps them valid while their evidence is then loaded a few at a time.
             keys: list[tuple[int, str]] = []
             cursor: str | None = ''
+            slice_size = CANDIDATE_PAGE_SIZE
             while cursor is not None:
                 if worker._cancel.is_set():
                     return
                 check_runtime()
-                def find(runner, after, cursor=cursor):
-                    return runner.inputs.candidate_page(person, after=after, cursor=cursor)
-                found, cursor = await short_snapshot(worker, lambda snapshot, read=find: prepare(snapshot, read))
+                def find(runner, after, cursor=cursor, size=slice_size):
+                    return runner.inputs.candidate_page(person, after=after, cursor=cursor, size=size)
+                try:
+                    found, cursor = await short_snapshot(worker, lambda snapshot, read=find: prepare(snapshot, read))
+                except SnapshotOverrunError as exc:
+                    if exc.reason != 'deadline' or slice_size == 1:
+                        raise
+                    slice_size //= 2
+                    continue
                 keys.extend(found)
+                slice_size = min(CANDIDATE_PAGE_SIZE, slice_size * 2)
             keys.sort()
             phase = 'prepare_load'
             active = []
