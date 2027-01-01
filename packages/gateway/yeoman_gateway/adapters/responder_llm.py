@@ -8,7 +8,7 @@ import json
 import re
 import secrets
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, cast, override
@@ -83,6 +83,7 @@ from yeoman_gateway.providers.base import (
     LLMResponse,
     ToolCallRequest,
 )
+from yeoman_gateway.providers.tool_call_markup import repair_leaked_arguments
 from yeoman_gateway.reply_budget import (
     RESEARCH_TOOL_NAMES,
     accept_shortened_reply,
@@ -2129,6 +2130,21 @@ class LLMResponder(ResponderPort):
                 return await self.tools.execute(name, arguments)
         return await self.tools.execute(name, arguments)
 
+    def _repair_leaked_tool_call(self, tool_call: ToolCallRequest) -> ToolCallRequest:
+        """Undo leaked model markup in the arguments of a read-only tool call.
+
+        Runs before the call enters the message history: a model that sees its own
+        broken call there repeats it. Tools with side effects are never rewritten.
+        """
+        tool = self.tools.get(tool_call.name)
+        if tool is None or tool_call.name not in _TEXTUAL_TOOL_COERCION_SAFE_TOOLS:
+            return tool_call
+        arguments = repair_leaked_arguments(tool_call.arguments, tool.parameters)
+        if arguments is None:
+            return tool_call
+        logger.warning("tool_call_markup_repaired tool={}", tool_call.name)
+        return replace(tool_call, arguments=arguments)
+
     @staticmethod
     def _parse_textual_tool_call(
         content: str | None,
@@ -2398,7 +2414,7 @@ class LLMResponder(ResponderPort):
                     usage=response.usage,
                 )
 
-                tool_calls = response.tool_calls
+                tool_calls = [self._repair_leaked_tool_call(tc) for tc in response.tool_calls]
                 assistant_content = response.content
                 if not tool_calls:
                     textual_tool_call = self._parse_textual_tool_call(
