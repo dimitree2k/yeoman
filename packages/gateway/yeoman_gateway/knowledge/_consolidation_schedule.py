@@ -53,10 +53,11 @@ SNAPSHOT_BUDGET_SECONDS = 0.8
 # have passed. A page that still misses the deadline is retried in halves.
 PREPARE_PAGE_SIZE = 64
 LOAD_PAGE_SECONDS = 0.15
-# Finding candidates reads message-ID slices. Warm, a 5000-ID slice takes 0.15-0.55 s
-# on the real history; after a day of other work the Pi's page cache is cold and the
-# same slice takes 0.5-1.6 s (measured 2027-01-01). A slice that misses the deadline is
-# retried in halves, and the size grows back once a slice fits.
+# Finding candidates reads message-ID slices. On the real history a 5000-ID slice takes
+# 0.15-0.75 s in an idle process, but live the callback shares the GIL with a gateway that
+# keeps about half a core busy, and then slices overran for 4-6 of 20 people (measured
+# 2027-01-01). A slice that misses the deadline is retried in halves, and the size grows
+# back once a slice fits.
 # A busy Knowledge lock is waited for outside the History lease, then retried.
 KNOWLEDGE_BUSY_RETRIES = 3
 KNOWLEDGE_BUSY_WAIT_SECONDS = 5.0
