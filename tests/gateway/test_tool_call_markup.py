@@ -79,6 +79,15 @@ def test_anything_ambiguous_is_left_alone(arguments: Any) -> None:
     assert repair_leaked_arguments(arguments, _SCHEMA) is None
 
 
+def test_union_type_in_schema_is_left_alone() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"group": {"type": "string"}, "limit": {"type": ["integer", "null"]}},
+    }
+
+    assert repair_leaked_arguments({"group": _leak("Book Club", ("limit", "5"))}, schema) is None
+
+
 class _LeakingProvider(LLMProvider):
     def __init__(self, tool: str, arguments: dict[str, Any]) -> None:
         super().__init__()

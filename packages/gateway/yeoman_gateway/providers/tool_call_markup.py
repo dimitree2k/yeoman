@@ -19,6 +19,8 @@ _TRAILING_CLOSE = re.compile(r"</arg_value>\s*$")
 def _typed(text: str, schema: dict[str, Any]) -> Any:
     """Return ``text`` as the declared type; raise ValueError when it is not one."""
     kind = schema.get("type", "string")
+    if not isinstance(kind, str):  # e.g. ["string", "null"]: not guessed
+        raise ValueError(kind)
     if kind == "string":
         return text
     value = json.loads(text)
