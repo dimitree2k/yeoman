@@ -436,6 +436,51 @@ def test_slow_load_page_is_retried_in_halves(case, tmp_path, monkeypatch):
         store.close()
 
 
+def test_slow_find_slice_is_retried_in_halves(case, tmp_path, monkeypatch):
+    """A cold-cache find slice that misses the deadline must not skip the person."""
+    import yeoman_gateway.knowledge._consolidation_schedule as schedule
+    from yeoman_gateway.knowledge._history_capture import HistoryCaptureProducer
+    from yeoman_gateway.knowledge._history_upgrade import upgrade_history_knowledge
+    from yeoman_gateway.knowledge.api import KnowledgeService
+    from yeoman_gateway.knowledge.runtime import RuntimeKnowledgePolicy, RuntimeKnowledgeSources
+    pid = case.add_person('Synthetic A', ids=(('phone', '4915000000001'),))
+    add_messages(case, [pid], 24)
+    source = KnowledgeStore(tmp_path / 'v2.db')
+    source.set_meta('migration_complete', '1')
+    source.close()
+    upgrade_history_knowledge(source=tmp_path / 'v2.db', target=tmp_path / 'k.db')
+    store = KnowledgeStore(tmp_path / 'k.db', create=False)
+    worker, _ = worker_for(case, store)
+    worker._knowledge = KnowledgeService(store=store, workspace_id='synthetic', people=case.directory,
+        source_authority=RuntimeKnowledgeSources(), policy_authority=RuntimeKnowledgePolicy(engine=None))
+    worker.producer = HistoryCaptureProducer(worker._knowledge)
+    worker._cancel = threading.Event()
+    worker.consolidation_settings = ConsolidationConfig(mode='shadow', persons_per_night=1, messages_per_run=20)
+    batches, logs, sizes = [], [], []
+    class Extract:
+        tokens = 0
+        def __call__(self, batch, active):
+            batches.append([e.message_id for e in batch.evidence])
+            return ()
+    worker.consolidation_extractor = Extract()
+    monkeypatch.setattr(schedule.logger, 'warning', lambda text, *args: logs.append(text.format(*args)))
+    original = ConsolidationInputs.candidate_page
+    def candidate_page(self, *args, size, **kwargs):
+        sizes.append(size)
+        if size > 4:
+            raise SnapshotOverrunError()
+        return original(self, *args, size=size, **kwargs)
+    monkeypatch.setattr(ConsolidationInputs, 'candidate_page', candidate_page)
+    monkeypatch.setattr(schedule, 'CANDIDATE_PAGE_SIZE', 16)
+    try:
+        asyncio.run(run_live_pass(worker, now_ms=100000))
+        assert logs == []
+        assert batches == [[f'm{i:07}' for i in range(20)]]
+        assert sizes[:5] == [16, 8, 4, 8, 4]
+    finally:
+        store.close()
+
+
 def test_discovery_plan_uses_primary_and_automatic_join_indexes(case):
     from yeoman_gateway.knowledge._consolidation_discovery import DISCOVERY_SQL
     plan = case.hdb.execute('EXPLAIN QUERY PLAN ' + DISCOVERY_SQL,
