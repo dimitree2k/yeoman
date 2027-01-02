@@ -5,7 +5,6 @@ import { basename, extname, isAbsolute, join, relative, resolve } from 'path';
 
 import makeWASocket, {
   DisconnectReason,
-  downloadMediaMessage,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
@@ -18,6 +17,7 @@ import pino from 'pino';
 import qrcode from 'qrcode-terminal';
 
 import { validHistoryMentions, createEventEnvelope, deriveEditSignalIdentity, deriveProviderEventIdentity, MAX_BRIDGE_FRAME_BYTES, MEDIA_METADATA_FIELDS, type BridgeForwardResult, type BridgePollResult } from './protocol.js';
+import { downloadMediaBuffer } from './media_download.js';
 import {
   defaultMessageReferenceDir,
   MessageReferenceStore,
@@ -322,14 +322,6 @@ function forwardUnavailable(message: string): Error & { code: 'ERR_FORWARD_UNAVA
   error.code = 'ERR_FORWARD_UNAVAILABLE';
   error.retryable = false;
   return error;
-}
-
-function decodeDownloadedMedia(downloaded: unknown): Buffer | null {
-  if (Buffer.isBuffer(downloaded)) return downloaded;
-  if (downloaded && typeof downloaded === 'object' && ArrayBuffer.isView(downloaded)) {
-    return Buffer.from(downloaded as Uint8Array);
-  }
-  return null;
 }
 
 async function ensureAuthSecurity(authDir: string): Promise<void> {
@@ -720,16 +712,7 @@ export class WhatsAppClient {
     let buffer: Buffer | null = null;
     for (let attempt = 0; attempt <= INBOUND_IMAGE_RETRY_DELAYS_MS.length; attempt += 1) {
       try {
-        const downloaded = await downloadMediaMessage(
-          msg,
-          'buffer',
-          {},
-          {
-            logger: pino({ level: 'silent' }),
-            reuploadRequest: this.sock.updateMediaMessage,
-          },
-        );
-        buffer = decodeDownloadedMedia(downloaded);
+        buffer = await downloadMediaBuffer(msg);
       } catch {
         if (attempt >= INBOUND_IMAGE_RETRY_DELAYS_MS.length) {
           throw new Error('inbound image download failed after retries');
@@ -771,24 +754,8 @@ export class WhatsAppClient {
     const ext = mediaExtension(media.kind, media.mimeType, media.fileName);
     const filePath = join(dayDir, `${messageId}${ext}`);
 
-    const downloaded = await downloadMediaMessage(
-      msg,
-      'buffer',
-      {},
-      {
-        logger: pino({ level: 'silent' }),
-        reuploadRequest: this.sock.updateMediaMessage,
-      },
-    );
-
-    const downloadedAny: unknown = downloaded;
-    let buffer: Buffer | null = null;
-    if (Buffer.isBuffer(downloadedAny)) {
-      buffer = downloadedAny;
-    } else if (downloadedAny && typeof downloadedAny === 'object' && ArrayBuffer.isView(downloadedAny)) {
-      buffer = Buffer.from(downloadedAny as Uint8Array);
-    }
-    if (!buffer || buffer.length === 0) return media;
+    const buffer = await downloadMediaBuffer(msg);
+    if (buffer.length === 0) return media;
 
     await fs.writeFile(filePath, buffer);
     try {
@@ -818,24 +785,8 @@ export class WhatsAppClient {
     const ext = mediaExtension(media.kind, media.mimeType, media.fileName);
     const filePath = join(dayDir, `${messageId}${ext}`);
 
-    const downloaded = await downloadMediaMessage(
-      msg,
-      'buffer',
-      {},
-      {
-        logger: pino({ level: 'silent' }),
-        reuploadRequest: this.sock.updateMediaMessage,
-      },
-    );
-
-    const downloadedAny: unknown = downloaded;
-    let buffer: Buffer | null = null;
-    if (Buffer.isBuffer(downloadedAny)) {
-      buffer = downloadedAny;
-    } else if (downloadedAny && typeof downloadedAny === 'object' && ArrayBuffer.isView(downloadedAny)) {
-      buffer = Buffer.from(downloadedAny as Uint8Array);
-    }
-    if (!buffer || buffer.length === 0) return media;
+    const buffer = await downloadMediaBuffer(msg);
+    if (buffer.length === 0) return media;
 
     await fs.writeFile(filePath, buffer);
     try {
@@ -865,24 +816,8 @@ export class WhatsAppClient {
     const ext = mediaExtension(media.kind, media.mimeType, media.fileName);
     const filePath = join(dayDir, `${messageId}${ext}`);
 
-    const downloaded = await downloadMediaMessage(
-      msg,
-      'buffer',
-      {},
-      {
-        logger: pino({ level: 'silent' }),
-        reuploadRequest: this.sock.updateMediaMessage,
-      },
-    );
-
-    const downloadedAny: unknown = downloaded;
-    let buffer: Buffer | null = null;
-    if (Buffer.isBuffer(downloadedAny)) {
-      buffer = downloadedAny;
-    } else if (downloadedAny && typeof downloadedAny === 'object' && ArrayBuffer.isView(downloadedAny)) {
-      buffer = Buffer.from(downloadedAny as Uint8Array);
-    }
-    if (!buffer || buffer.length === 0) return media;
+    const buffer = await downloadMediaBuffer(msg);
+    if (buffer.length === 0) return media;
 
     await fs.writeFile(filePath, buffer);
     try {
@@ -912,18 +847,8 @@ export class WhatsAppClient {
     const ext = mediaExtension(media.kind, media.mimeType, media.fileName);
     const filePath = join(dayDir, `${messageId}${ext}`);
 
-    const downloaded = await downloadMediaMessage(
-      msg,
-      'buffer',
-      {},
-      {
-        logger: pino({ level: 'silent' }),
-        reuploadRequest: this.sock.updateMediaMessage,
-      },
-    );
-
-    const buffer = decodeDownloadedMedia(downloaded);
-    if (!buffer || buffer.length === 0) return media;
+    const buffer = await downloadMediaBuffer(msg);
+    if (buffer.length === 0) return media;
 
     await fs.writeFile(filePath, buffer);
     try {
@@ -1933,16 +1858,7 @@ export class WhatsAppClient {
     let buffer: Buffer | null = null;
     for (let attempt = 0; attempt <= INBOUND_IMAGE_RETRY_DELAYS_MS.length; attempt += 1) {
       try {
-        const downloaded = await downloadMediaMessage(
-          envelope as any,
-          'buffer',
-          {},
-          {
-            logger: pino({ level: 'silent' }),
-            reuploadRequest: this.sock.updateMediaMessage,
-          },
-        );
-        buffer = decodeDownloadedMedia(downloaded);
+        buffer = await downloadMediaBuffer(envelope);
       } catch {
         if (attempt >= INBOUND_IMAGE_RETRY_DELAYS_MS.length) {
           return undefined;
